@@ -35,7 +35,30 @@ Install through the **built-in Marketplace in Home Assistant 2026.11 or newer**.
 
 **Published versions:** Check [GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases) for the stable release and optional prereleases. Code on `main` can contain changes **not yet published**; passing CI is not a real-device compatibility certification.
 
-### 0.6.0b2 experimental beta candidate — control reliability
+### 0.6.0b3 experimental beta candidate — final stabilization
+
+The third beta adds display-only Sleep estimate persistence and fixes
+installation discovery and explicit command intent after ambiguous cloud
+responses. A matching, unexpired locally acknowledged Sleep estimate can
+survive reload/restart; a silent external rearm during downtime cannot be
+detected. Restoring it never authorizes an HVAC command or restores the
+runtime's control evidence. No new cloud polling, entity identifiers,
+configuration migration from b2 or minimum HA version change is introduced.
+
+The code-audit remediation is complete. The WSS-only static-RSA TLS
+compatibility limitation is accepted for stable as documented in
+[the technical reference](./info.md) and [#60](https://github.com/eXPerience83/DKNCloud-HASS/issues/60);
+certificate and hostname verification remain mandatory. This cipher lacks
+forward secrecy; REST TLS is unchanged.
+
+Back up Home Assistant and keep a rollback path before upgrading. The
+candidate is not yet published or physically accepted. See
+[GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases)
+and [#191](https://github.com/eXPerience83/DKNCloud-HASS/issues/191).
+Stable requires successful package and device acceptance; another RC is
+optional if the beta passes.
+
+### 0.6.0b2 experimental beta — control reliability
 
 The second beta candidate improves manual Away exit across Climate and
 Switch and coordinates Sleep cleanup and safe wake. A necessary OFF is
@@ -49,8 +72,8 @@ Home Assistant version is required. Back up HA and validate normal
 operation after installing. Publication and real-device acceptance are
 separate gates; see [GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases)
 and [#191](https://github.com/eXPerience83/DKNCloud-HASS/issues/191).
-The same-value scene selection edge case after a lost ACK remains
-tracked in [#249](https://github.com/eXPerience83/DKNCloud-HASS/issues/249).
+The same-value scene selection edge case after a lost ACK was fixed for b3
+in [#249](https://github.com/eXPerience83/DKNCloud-HASS/issues/249).
 
 ### 0.6.0b1 experimental beta — what changes from the alpha
 
@@ -139,7 +162,7 @@ For the API commands, device modes, capabilities and detailed backend behavior, 
 
 **How do I change Home/Away/Sleep?** Use the climate entity's presets or the Home Assistant `climate.set_preset_mode` service. The old `select.scenary` entity was removed.
 
-**How does Sleep end?** Sleep is a DKN Cloud control policy, not a physical HVAC mode or a Home Assistant shutoff timer. With automatic cleanup enabled, an applied OFF report after the unit has been ON in Sleep can restore Home. **Starting with 0.6.0b2:** selecting Sleep while OFF gives you one minute to turn it on. Outside that window, a manual ON from OFF/Sleep confirms Home before turning the device on, even with automatic cleanup disabled. The countdown is a local estimate and can be unknown after restart. If the device still reports ON past the diagnostic window, Home Assistant records a possible anomaly without issuing a command. Session persistence is tracked in [#243](https://github.com/eXPerience83/DKNCloud-HASS/issues/243).
+**How does Sleep end?** Sleep is a DKN Cloud control policy, not a physical HVAC mode or a Home Assistant shutoff timer. With automatic cleanup enabled, an applied OFF report after the unit has been ON in Sleep can restore Home. **Starting with 0.6.0b2:** selecting Sleep while OFF gives you one minute to turn it on. Outside that window, a manual ON from OFF/Sleep confirms Home before turning the device on, even with automatic cleanup disabled. The countdown is a local estimate. Starting with 0.6.0b3, a matching, unexpired locally acknowledged estimate can be restored after reload or restart; otherwise it is unknown. A restored estimate is not evidence of the physical timer and cannot authorize cleanup or control. If the device still reports ON past the diagnostic window, Home Assistant records a possible anomaly without issuing a command. See [#243](https://github.com/eXPerience83/DKNCloud-HASS/issues/243).
 
 **Why can't I select HEAT_COOL?** Both the device capability bit and the **Enable experimental HEAT_COOL mode** option are required. Even then, its physical behavior is not fully validated across devices.
 
