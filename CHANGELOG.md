@@ -1,5 +1,99 @@
 # Changelog
 
+## [0.6.0] - 2026-11-29
+
+> **Stable release candidate, promoting the validated 0.6.0b3 runtime.**
+> This section summarizes changes since the previous stable release, 0.4.8.
+> No runtime changes or additional migration from 0.6.0b3 are introduced
+> by this version preparation. Publication remains a separate manual gate.
+> Back up Home Assistant before upgrading.
+
+### Added
+- Automatic INFO-driven Pusher synchronization with an initial REST snapshot,
+  nominal 10-second information cadence and bounded INFO/GET fallback.
+  Apply incoming cloud device events without a GET after every INFO
+  (#190, #101).
+- Per-device Synchronization Mode diagnostic for PUSH, REST fallback,
+  resynchronization and authentication state, without extra polling
+  (#227, #228).
+- Session-aware, default-enabled automatic Sleep cleanup after corroborated
+  OFF following ON in the same session; retain an explicit opt-out.
+  Persist matching, unexpired locally acknowledged Sleep estimates across
+  reload/restart without restoring control authority (#171, #190, #243).
+- Validated Marketplace-compatible packaging, local brand assets and native
+  catalog metadata; immutable ZIP and draft-first release workflow (#141).
+- Independent hash-locked minimum HA test lane, official pytest-homeassistant
+  harness, compatibility canary and reviewed dependency-baseline automation
+  (#109, #163, #170, #264).
+
+### Changed
+- **Breaking change:** Require Home Assistant **2026.11.0 or newer** and
+  Python 3.14. Older HA versions must retain a compatible earlier release.
+- **Breaking change:** Retire user-configurable `scan_interval` in favor of
+  integration-owned synchronization and recovery. Remove the legacy
+  `sleep_timeout_enabled` local Home-display behavior; presets reflect the
+  backend scene subject to pending local writes. Preserve unrelated options
+  and existing entity identifiers. Restore the pre-upgrade HA backup if
+  rolling back the configuration migration (#190).
+- Selecting Sleep while OFF allows a one-minute activation window. Outside
+  that window confirm Home before manual wake from OFF/Sleep, even when
+  automatic cleanup is disabled. Overdue estimates remain diagnostic-only
+  (#244).
+- Rename the visible integration to DKN Cloud for Home Assistant, retain
+  the domain and existing identifiers, and clarify its unofficial status
+  (#146).
+- Consolidate shared device information, entity helpers and command paths;
+  use typed runtime API/coordinator data and bulk platform lifecycle handling.
+  Retain the independent minimum HA lane and locked development baseline
+  (HA/official pytest-homeassistant 2026.11.3).
+
+### Fixed
+- Recover native HA reauthentication after password changes using the exact
+  entry, normalized stored identity, verified replacement token and runtime
+  reload; preserve options and existing entities without storing passwords
+  (#105, #142, #144).
+- Improve externally initiated state convergence and prevent older reads
+  from overwriting newer applied PUSH state (#101, #190, #233).
+- Preserve explicit power, HVAC mode, Home/Away and Number intent across
+  ambiguous responses, concurrent commands and lifecycle changes; recover
+  with fresh readback rather than replaying uncertain writes
+  (#197, #238, #249, #260).
+- Unify Climate and Switch Away exit, direct power fallback and command
+  ordering. Preserve independent Away temperature limits and Sleep duration
+  (#160, #246, #248).
+- Validate supported HVAC modes before writes. Keep HEAT_COOL opt-in and
+  capability-gated; reported mode aliases 6/7 remain display-only and
+  ventilation uses supported P2=3 rather than writing P2=8 (#139, #154).
+- Validate Away limits, preserve healthy snapshots during malformed or
+  partial backend responses, and resolve installation identities consistently
+  during refresh and rediscovery (#144, #252).
+- Keep late callbacks and writes scoped to their original runtime; safely
+  remove private Sleep estimate storage with its owning config entry (#262).
+
+### Security
+- Preserve CA/hostname verification, TLS 1.2 minimum and redirect rejection
+  for the service-specific WSS compatibility context. Static-RSA compatibility
+  lacks forward secrecy and is an explicitly accepted limitation; REST TLS
+  is unchanged (#60).
+- Redact credentials and identifiers from diagnostics and HTTP errors.
+  Retain bounded cloud requests and avoid ambiguous command replay.
+- Require reviewed exact-source CI, CodeQL, Gitleaks PR and reachable-history
+  scanning, workflow-security validation, pinned actions, reproducible locks
+  and immutable published assets (#197, #256).
+
+> **Acceptance evidence:** Published 0.6.0b3 at `d2ed690` passed 1,164 tests
+> in each official HA lane (2026.11.3 and independently locked 2026.11.0).
+> On one owner's HA 2026.12.0b2 installation, upgrade/load, external ON/OFF
+> and setpoint convergence, HA controls, Away/Home, Sleep restart persistence
+> and real password-change reauthentication passed. History remained available
+> across reauth and PUSH recovered approximately 10 seconds after resync
+> (#191, #101, #105). This is scoped owner evidence, not universal firmware
+> certification. Fresh Marketplace installation and direct legacy HACS
+> migration on a separate instance were not tested in this round; neither
+> was a deliberately induced fallback or a full natural Sleep cycle.
+> The stable artifact has its own exact-source CI, ZIP and installation
+> acceptance gates. HEAT_COOL remains experimental and opt-in.
+
 ## [0.6.0b3] - 2026-11-29
 
 > **Experimental third beta; final planned functional beta before stable.**
