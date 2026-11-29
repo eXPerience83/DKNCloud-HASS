@@ -1,5 +1,70 @@
 # Changelog
 
+## [0.6.0b3] - 2026-11-29
+
+> **Experimental third beta; final planned functional beta before stable.**
+> Requires Home Assistant **2026.11.0+** (Python 3.14). No new configuration
+> migration from 0.6.0b2; the earlier 0.6.0a1 migration still applies to
+> older installations. Back up Home Assistant and keep a rollback path.
+> Publication and installed-device acceptance are separate gates.
+
+### Added
+- Persist the estimated start and duration of locally acknowledged Sleep
+  sessions in private, entry-scoped Home Assistant storage. Restore the
+  estimated end and remaining minutes after reload or restart only when
+  the current Sleep scene and duration match an unexpired record (#243, #262).
+- Keep restored estimates display-only. Do not restore control evidence,
+  activation windows or overdue diagnostics, or issue new cloud requests.
+  Discard incompatible records and remove storage when the entry is deleted,
+  including after a failed unload (#262).
+
+### Fixed
+- Resolve installation identifiers consistently during initial refresh and
+  synchronization rediscovery, preferring the nested installation identity
+  over an outer relationship identifier (#197, #252).
+- Preserve an explicit Home or Away selection after an ambiguous scene
+  write, even if the requested value matches stale displayed state. Keep
+  uncertainty scoped to the affected device and reconcile it through applied
+  fresh readback without replaying the earlier write (#249, #254).
+- Preserve explicit HVAC mode and Number settings after ambiguous writes,
+  including Sleep duration and both Away limits. Distinguish known-unsent
+  commands, definitive HTTP rejection and cancellation before dispatch from
+  potentially accepted writes. Invalidate only the affected overlay and
+  reconcile with fresh applied GET evidence (#260, #261).
+- Retain the distinction between connection timeout and response timeout
+  through the API error boundary, without exposing credentials (#254).
+
+### Changed
+- Remove unused synchronization lock injection and consolidate helper imports
+  without changing runtime lock ownership or synchronization cadence (#251).
+- Complete the staged code-audit remediation and archive the reviewed
+  evidence and deferred work (#197, #255).
+- Update the locked development test baseline to HA and official
+  pytest-homeassistant 2026.11.3, retaining the independent hash-locked
+  HA 2026.11.0 minimum. Harden provenance and refresh of the reviewed
+  baseline proposal; retain manual review and required CI (#263, #265–#267).
+
+### Security
+- Add mandatory Gitleaks PR scanning and a separate reachable-history audit,
+  including safeguards against incomplete scanner-owned Git traversal
+  (#256, #257–#259).
+- Document the accepted WebSocket-only static-RSA TLS compatibility
+  limitation for stable as well as prereleases (#60). Certificate and
+  hostname verification, minimum TLS 1.2, redirect rejection and normal
+  REST TLS remain unchanged. Static RSA lacks forward secrecy; disabling
+  this compatibility on the observed server would leave REST fallback.
+
+> **Validation boundary:** Before this version-only preparation, main
+> `bb70fc9` passed 1,164 tests per HA lane (92% current, 91% minimum rounded
+> coverage), smoke, security and package checks. The staged code audit is
+> closed, but these results do not certify the installed b3 ZIP or physical
+> equipment. Fresh Marketplace installation, legacy HACS migration, physical
+> control/external state convergence and real password-change reauthentication
+> remain pending (#121, #191, #101, #105). A restored Sleep estimate cannot
+> detect a silent external rearm during downtime. HEAT_COOL remains
+> experimental and opt-in. Stable publication requires successful acceptance;
+> an additional RC is optional if b3 passes without blocking defects.
+
 ## [0.6.0b2] - 2026-11-24
 
 > **Experimental second beta; not stable or fully device-certified.**
