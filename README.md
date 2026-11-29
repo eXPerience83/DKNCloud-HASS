@@ -23,7 +23,7 @@ Some features depend on your device and firmware. Experimental `HEAT_COOL` contr
 
 ## Installation
 
-Install through the **built-in Marketplace in Home Assistant 2026.11 or newer**. Automated checks pass on the locked HA 2026.11 baseline, including a separate hash-locked minimum-version test suite. The owner's installed 0.6.0a1 alpha has shown healthy PUSH after a HA 2026.11.2 restart and Marketplace update, but fresh-install / legacy HACS migration, broad hardware control and beta installation still require their own acceptance. **Neither alpha nor beta is stable-certified.** See the [validation checklist](./docs/ha-2026.11-smoke.md).
+Install through the **built-in Marketplace in Home Assistant 2026.11 or newer** (Python 3.14). The 0.6.0 series has passed both locked official HA test suites and the owner's b3 upgrade and functional smoke tests on HA 2026.12.0b2. Fresh Marketplace installation and direct legacy HACS migration on a separate instance have not been independently tested in this round. Compatibility varies by hardware and firmware; see the [validation checklist](./docs/ha-2026.11-smoke.md).
 
 ### Install with Marketplace
 
@@ -35,82 +35,40 @@ Install through the **built-in Marketplace in Home Assistant 2026.11 or newer**.
 
 **Published versions:** Check [GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases) for the stable release and optional prereleases. Code on `main` can contain changes **not yet published**; passing CI is not a real-device compatibility certification.
 
-### 0.6.0b3 experimental beta candidate — final stabilization
+### 0.6.0 — upgrading from earlier releases
 
-The third beta adds display-only Sleep estimate persistence and fixes
-installation discovery and explicit command intent after ambiguous cloud
-responses. A matching, unexpired locally acknowledged Sleep estimate can
-survive reload/restart; a silent external rearm during downtime cannot be
-detected. Restoring it never authorizes an HVAC command or restores the
-runtime's control evidence. No new cloud polling, entity identifiers,
-configuration migration from b2 or minimum HA version change is introduced.
+Version 0.6.0 promotes the tested b3 runtime without further functional
+changes. It introduces automatic INFO-driven PUSH updates with a nominal
+10-second information cadence and bounded REST fallback, safer command
+reconciliation, native reauthentication recovery and session-aware Sleep
+cleanup with display-only estimate persistence.
 
-The code-audit remediation is complete. The WSS-only static-RSA TLS
-compatibility limitation is accepted for stable as documented in
-[the technical reference](./info.md) and [#60](https://github.com/eXPerience83/DKNCloud-HASS/issues/60);
-certificate and hostname verification remain mandatory. This cipher lacks
-forward secrecy; REST TLS is unchanged.
+**Breaking changes for upgrades from pre-0.6.0 versions:** the minimum is
+Home Assistant 2026.11.0 (Python 3.14). The old user-configurable
+`scan_interval` and local `sleep_timeout_enabled` Home-display behavior
+are retired. Existing device/entity identifiers and unrelated options
+are preserved. No additional configuration migration from b3 is required.
 
-Back up Home Assistant and keep a rollback path before upgrading. The
-candidate is not yet published or physically accepted. See
-[GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases)
+**Before upgrading:** back up Home Assistant, record the installed version
+and options, and keep a known-good restore path. Downgrading the integration
+alone may not reverse earlier configuration-option migration; restoring the
+pre-upgrade HA backup is safer. Verify entities, automations, synchronization
+and normal supported controls before relying on them.
+
+The owner tested b3 on HA 2026.12.0b2: upgrade, external physical changes,
+HA controls, Away/Home, Sleep persistence after restart and real password-
+change reauthentication passed. History was retained and PUSH recovered.
+These observations concern one device; fresh Marketplace installation and
+direct legacy HACS migration on a separate instance remain untested in
+this round. The final stable package must pass its own release gates.
+See [GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases)
 and [#191](https://github.com/eXPerience83/DKNCloud-HASS/issues/191).
-Stable requires successful package and device acceptance; another RC is
-optional if the beta passes.
 
-### 0.6.0b2 experimental beta — control reliability
-
-The second beta candidate improves manual Away exit across Climate and
-Switch and coordinates Sleep cleanup and safe wake. A necessary OFF is
-sent first; redundant power writes are skipped. Explicit supported
-manual controls request Home from Away, while Away temperature limits
-and Sleep duration remain independent settings. Recovery from ambiguous
-writes uses the existing INFO/PUSH and fresh GET paths.
-
-No new configuration migration from 0.6.0b1 or change to the minimum
-Home Assistant version is required. Back up HA and validate normal
-operation after installing. Publication and real-device acceptance are
-separate gates; see [GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases)
-and [#191](https://github.com/eXPerience83/DKNCloud-HASS/issues/191).
-The same-value scene selection edge case after a lost ACK was fixed for b3
-in [#249](https://github.com/eXPerience83/DKNCloud-HASS/issues/249).
-
-### 0.6.0b1 experimental beta — what changes from the alpha
-
-Compared with published `0.6.0a1`, the first beta adds a read-only,
-per-device **Synchronization Mode** diagnostic that reports cloud
-`push`, `rest_fallback`, `resyncing`, `auth_required`, or a transient
-`stopped` state. It refreshes through existing local notifications,
-including when reauthentication is needed; it does **not** trigger extra
-REST requests or indicate whether the physical WServer is online.
-
-No new configuration migration, entity renaming, HVAC command or
-Sleep / notification policy change is introduced relative to 0.6.0a1.
-The `v0.6.0b1` beta was published on 2026-11-17 as a GitHub prerelease,
-not as a stable release. Marketplace installation of this beta and physical
-device acceptance still require separate verification.
-Back up HA before upgrading, and verify the sensor, existing entities and
-normal operation after restarting. Real beta-installation acceptance is
-still pending [#191](https://github.com/eXPerience83/DKNCloud-HASS/issues/191).
-
-### 0.6.0a1 alpha baseline — upgrading from earlier versions
-
-The 0.6.0a1 baseline introduces **automatic INFO-driven Pusher updates** with a
-nominal 10-second information cycle and budgeted REST GET recovery. Its
-default-on, session-guarded Sleep cleanup differs from earlier versions.
-It also retires the user-configurable `scan_interval` and the previous local
-`sleep_timeout_enabled` Home-display behavior; existing device/entity
-identifiers are preserved. The minimum is **Home Assistant 2026.11.0**
-(Python 3.14).
-
-**Before upgrading:** Back up Home Assistant, record your currently installed
-DKN version and options, and keep a known-good restore path. An integration
-downgrade alone may not reverse configuration-option migration; restoring
-the pre-upgrade HA backup is the safer rollback path if the alpha misbehaves.
-Select the prerelease explicitly when it becomes available, and validate
-normal operation before relying on automations. Real Marketplace/HACS upgrade
-and physical-device acceptance are still pending [#121](https://github.com/eXPerience83/DKNCloud-HASS/issues/121)
-and [#191](https://github.com/eXPerience83/DKNCloud-HASS/issues/191).
+The service-specific WSS static-RSA TLS compatibility limitation is accepted
+for stable as documented in [the technical reference](./info.md) and
+[#60](https://github.com/eXPerience83/DKNCloud-HASS/issues/60). Certificate
+and hostname verification remain mandatory; static RSA lacks forward
+secrecy. REST TLS is unchanged.
 
 ## Configuration
 
@@ -171,8 +129,9 @@ The backend's GET snapshot can temporarily lag the physical equipment.
 The new integration sends bounded `infomaquina` information requests and
 consumes incoming Pusher updates; GET remains useful for initial state and
 recovery, but a successful GET alone is not proof of physical freshness.
-External wall-controller latency still needs real-device acceptance
-([#101](https://github.com/eXPerience83/DKNCloud-HASS/issues/101)).
+On the owner's b3 installation, external ON/OFF and setpoint changes
+converged in under 10 seconds (owner-reported; [#101](https://github.com/eXPerience83/DKNCloud-HASS/issues/101)).
+Other devices, firmware and backend conditions may differ.
 
 **Can I change the fan speed or slats in every mode?** No. Fan settings are capability- and mode-dependent; slat control is not implemented.
 
