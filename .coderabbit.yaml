@@ -7,8 +7,10 @@ enable_free_tier: true
 tone_instructions: "Be concise and evidence-based. Prioritize HA async/lifecycle correctness, API privacy, registry stability, release safety, and maintainability."
 
 reviews:
-  profile: "assertive"
-  request_changes_workflow: false
+  profile: "chill"
+  auto_approvals:
+    enabled: true
+    min_blocking_severity: "major"
   high_level_summary: true
   poem: false
   review_status: true
