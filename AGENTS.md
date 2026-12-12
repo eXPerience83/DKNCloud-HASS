@@ -25,7 +25,7 @@
   corresponding reviewed Pollen Levels workflows when appropriate; validate
   every change rather than following floating branches or tags in CI.
 - `workflow-security.yml` runs actionlint (with ShellCheck) and zizmor on PRs,
-  main, and manual dispatch. Review all findings before merging; avoid blanket
+  main, weekly, and manual dispatch. Review all findings before merging; avoid blanket
   suppressions.
 - Use the minimum GITHUB_TOKEN permissions per workflow or job. Keep checkout
   `persist-credentials: false` unless a narrowly scoped, documented write
@@ -33,6 +33,16 @@
 - Preserve DKN-specific package validation and HA/official pytest-homeassistant updater protections.
   Release workflow redesign is tracked in #141 and is not part of security
   baseline refactoring.
+
+
+The Workflow Security workflow also runs weekly and on manual dispatch. The
+scheduled/manual Python dependency audit uses the repository-pinned uv and
+OSV to inspect the locked release tooling group (lint and test), without
+updating the lock or installing a new scanner. Treat findings as actionable
+review evidence, not proof of a vulnerable integration release: the separate
+minimum-HA requirements graph and host Home Assistant runtime are outside
+this audit. Do not ignore findings or make this scheduled job a required PR
+check without a separate reviewed decision.
 
 ## CI workflow responsibilities
 - Keep Lint on the locked `lint` group (Ruff only); Tests uses the locked
