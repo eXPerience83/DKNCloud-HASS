@@ -12,12 +12,12 @@ lint = [
     "ruff==0.17.7",
 ]
 test = [
-    "pytest==9.0.3",
+    "pytest==9.2.0",
     "pytest-cov==7.1.0",
     # Keep pytest-asyncio aligned with the official Home Assistant test harness.
     "aiointercept==1.0.0",
-    "pytest-homeassistant==2026.11.3",
-    "homeassistant==2026.11.3",
+    "pytest-homeassistant==2026.12.2",
+    "homeassistant==2026.12.2",
 ]
 release = [
     { include-group = "lint" },
