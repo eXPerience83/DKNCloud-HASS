@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 from math import ceil
 from typing import Any
 
@@ -196,7 +198,7 @@ class AirzoneCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     returned by the API, refreshed on the coordinator interval. The coordinator
     owns the ``AirzoneAPI`` instance used across platforms. Home Assistant
     handles reauthentication on HTTP 401. Per-entry buckets hold auxiliary
-    state such as notification templates.
+    state such as notification timers.
     """
 
     api: AirzoneAPI
@@ -204,10 +206,19 @@ class AirzoneCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
 
 @dataclass(slots=True)
 class AirzoneRuntimeData:
-    """Entry-scoped API and coordinator shared by the entity platforms."""
+    """Own the resources and auxiliary state for one setup attempt."""
 
     api: AirzoneAPI
     coordinator: AirzoneCoordinator
+
+    state: dict[str, Any] = field(default_factory=dict)
+    closing: bool = False
+    sleep_estimates: SleepEstimateStore | None = None
+    sync_manager: SyncManager | None = None
+    scan_interval: int = DEFAULT_SCAN_INTERVAL_SEC
+    heat_cool_supported: bool | None = None
+    heat_cool_opt_in: bool = False
+    notify_strings: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 type AirzoneConfigEntry = ConfigEntry[AirzoneRuntimeData]
@@ -300,8 +311,9 @@ async def _async_update_data(
 
     - On 401, raise ConfigEntryAuthFailed so Home Assistant handles reauth.
     """
-    domain_bucket = hass.data.setdefault(DOMAIN, {}).setdefault(entry.entry_id, {})
-    coordinator = domain_bucket.get("coordinator")
+    runtime = entry.runtime_data
+    domain_bucket = runtime.state
+    coordinator = runtime.coordinator
 
     def check_owner() -> None:
         if (
@@ -517,12 +529,13 @@ def _derive_state(
     from_push: bool = False,
 ):
     """Recompute local scene state for snapshots, push and maintenance ticks."""
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    runtime = entry.runtime_data
+    bucket = runtime.state
     sleep_tracking = bucket.setdefault("sleep_tracking", {})
     now = dt_util.utcnow()
     tracked_ids = set(sleep_tracking)
     active_ids = set(data)
-    estimates = bucket.get("sleep_estimates")
+    estimates = runtime.sleep_estimates
     if not had_non_auth_install_errors:
         for stale_id in tracked_ids - active_ids:
             sleep_tracking.pop(stale_id, None)
@@ -919,10 +932,6 @@ def async_create_runtime_session(hass: HomeAssistant) -> ClientSession:
 
 async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> bool:
     """Set up DKN Cloud for Home Assistant from a config entry."""
-    hass.data.setdefault(DOMAIN, {})
-    bucket: dict[str, Any] = hass.data[DOMAIN].setdefault(entry.entry_id, {})
-    bucket.setdefault("sleep_tracking", {})
-    bucket["closing"] = False
     cfg = entry.data
     opts = entry.options
 
@@ -949,7 +958,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
     auth_requested = False
 
     def entry_active() -> bool:
-        return active_entry_bucket(hass, entry.entry_id, coordinator) is bucket
+        return (
+            getattr(entry, "runtime_data", None) is runtime
+            and not runtime.closing
+            and not hass.is_stopping
+        )
 
     async def update_data() -> dict[str, dict[str, Any]]:
         if not entry_active():
@@ -961,7 +974,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
         if not entry_active():
             return
         api.suspend()
-        if manager := bucket.get("sync_manager"):
+        if manager := runtime.sync_manager:
             manager._auth_failed = True
             manager._notify_mode_changes()
         if not auth_requested and entry.state in {
@@ -972,8 +985,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
             entry.async_start_reauth_if_available(hass)
 
     api.request_allowed = lambda: (
-        entry_active()
-        and not getattr(bucket.get("sync_manager"), "_auth_failed", False)
+        entry_active() and not getattr(runtime.sync_manager, "_auth_failed", False)
     )
     api.on_write_auth_failure = request_write_reauth
     entry.async_on_unload(lambda: setattr(api, "on_write_auth_failure", None))
@@ -993,12 +1005,59 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
         else timedelta(seconds=scan_interval),
     )
     coordinator.api = api
-    bucket["coordinator"] = coordinator
+    runtime = AirzoneRuntimeData(
+        api=api, coordinator=coordinator, scan_interval=scan_interval
+    )
+    bucket = runtime.state
+    entry.runtime_data = runtime
+    try:
+        return await _async_finish_setup(
+            hass, entry, runtime, connector, entry_active, request_write_reauth
+        )
+    except Exception, asyncio.CancelledError:
+        runtime.closing = True
+        try:
+            api.suspend(auth=False)
+            cancel_post_write_refresh(bucket)
+            _cancel_online_timers(entry, bucket)
+            if task := bucket.get("sleep_expiry_task"):
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if runtime.sync_manager is not None:
+                await runtime.sync_manager.close()
+        except Exception, asyncio.CancelledError:
+            _LOGGER.exception("Error retiring a failed DKN setup")
+        try:
+            if (
+                getattr(entry, "runtime_data", None) is runtime
+                and runtime.sleep_estimates is not None
+            ):
+                await runtime.sleep_estimates.async_flush()
+        except Exception, asyncio.CancelledError:
+            _LOGGER.exception("Error draining Sleep estimates after failed DKN setup")
+        finally:
+            if getattr(entry, "runtime_data", None) is runtime:
+                del entry.runtime_data
+                _clear_notification_fallback_if_idle(hass, entry)
+        raise
+
+
+async def _async_finish_setup(
+    hass: HomeAssistant,
+    entry: AirzoneConfigEntry,
+    runtime: AirzoneRuntimeData,
+    connector: Callable[[SyncManager], Awaitable[None]] | None,
+    entry_active: Callable[[], bool],
+    request_write_reauth: Callable[[], None],
+) -> bool:
+    api, coordinator, bucket = runtime.api, runtime.coordinator, runtime.state
+    opts = entry.options
+    scan_interval = runtime.scan_interval
     estimates = SleepEstimateStore(hass, entry.entry_id)
+    runtime.sleep_estimates = estimates
     await estimates.async_load(dt_util.utcnow())
     if not entry_active():
         raise asyncio.CancelledError
-    bucket["sleep_estimates"] = estimates
     await coordinator.async_config_entry_first_refresh()
     if not entry_active():
         raise asyncio.CancelledError
@@ -1018,18 +1077,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
     notify_strings = await _async_prepare_notify_strings(hass)
     if not entry_active():
         raise asyncio.CancelledError
-    bucket["api"] = api
-    bucket["scan_interval"] = scan_interval
-    bucket["notify_strings"] = notify_strings
-    bucket["heat_cool_supported"] = supports_heat_cool
+    runtime.notify_strings = notify_strings
+    runtime.heat_cool_supported = supports_heat_cool
     heat_cool_opt_in = bool(
         opts.get(CONF_ENABLE_HEAT_COOL, False) and supports_heat_cool is not False
     )
-    bucket["heat_cool_opt_in"] = heat_cool_opt_in
-
-    # Platform dependencies live with the config entry. Auxiliary state remains
-    # in the existing bucket until the lifecycle/helper migration is completed.
-    entry.runtime_data = AirzoneRuntimeData(api=api, coordinator=coordinator)
+    runtime.heat_cool_opt_in = heat_cool_opt_in
 
     if opts.get(CONF_ENABLE_HEAT_COOL, False) and supports_heat_cool is False:
         _LOGGER.warning(
@@ -1043,7 +1096,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
             return
         for dev_id, dev in (coordinator.data or {}).items():
             if not entry_active() or getattr(
-                bucket.get("sync_manager"), "_auth_failed", False
+                runtime.sync_manager, "_auth_failed", False
             ):
                 return
             if sleep_cleanup_candidate(bucket, dev_id, dev):
@@ -1059,9 +1112,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
     def _on_sleep_candidate() -> None:
         if not entry.options.get(CONF_SLEEP_CLEANUP_ENABLED, True):
             return
-        if not entry_active() or getattr(
-            bucket.get("sync_manager"), "_auth_failed", False
-        ):
+        if not entry_active() or getattr(runtime.sync_manager, "_auth_failed", False):
             return
         existing: asyncio.Task[None] | None = bucket.get("sleep_expiry_task")
         if existing is not None and not existing.done():
@@ -1085,7 +1136,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
         )
 
     def _cancel_sleep_expiry_task() -> None:
-        if bucket.get("coordinator") is not coordinator:
+        if getattr(entry, "runtime_data", None) is not runtime:
             return
         task: asyncio.Task[None] | None = bucket.get("sleep_expiry_task")
         if task is not None and not task.done():
@@ -1102,7 +1153,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
         now = dt_util.utcnow()
         raw_data = coordinator.data
         data = raw_data or {}
-        strings = bucket.get("notify_strings") or _DEFAULT_NOTIFY_STRINGS
+        strings = runtime.notify_strings or _DEFAULT_NOTIFY_STRINGS
 
         for dev_id, dev in data.items():
             try:
@@ -1382,7 +1433,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
             uncertain_power=bucket.setdefault("uncertain_power", {}),
             get_context=lambda: _sleep_get_context(bucket),
         )
-        bucket["sync_manager"] = manager
+        runtime.sync_manager = manager
 
         def information_started(device):
             if device in manager.schedulers:
@@ -1417,8 +1468,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
 
         async def stop_sync(_event):
             api.suspend(auth=False)
-            if bucket.get("coordinator") is coordinator:
-                bucket["closing"] = True
+            if getattr(entry, "runtime_data", None) is runtime:
+                runtime.closing = True
                 _cancel_sleep_expiry_task()
                 if task := bucket.get("sleep_expiry_task"):
                     await asyncio.gather(task, return_exceptions=True)
@@ -1428,33 +1479,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
         cancel_stop = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop_sync)
         entry.async_on_unload(cancel_stop)
 
-        @callback
-        def close_sync():
-            hass.async_create_task(manager.close())
-
-        entry.async_on_unload(close_sync)
-
-    try:
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-        if not entry_active():
-            raise asyncio.CancelledError
-    except Exception, asyncio.CancelledError:
-        if bucket.get("coordinator") is coordinator:
-            bucket["closing"] = True
-            _cancel_sleep_expiry_task()
-            if task := bucket.get("sleep_expiry_task"):
-                await asyncio.gather(task, return_exceptions=True)
-        if connector is not None:
-            cancel_maintenance()
-            cancel_stop()
-            await manager.close()
-        raise
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if not entry_active():
+        raise asyncio.CancelledError
 
     if connector is not None:
         manager.start()
     _on_sleep_candidate()
 
-    entry.async_on_unload(entry.add_update_listener(_update_listener))
+    entry.async_on_unload(
+        entry.add_update_listener(partial(_update_listener, runtime=runtime))
+    )
 
     _LOGGER.info(
         "DKN Cloud for Home Assistant configured (scan_interval=%ss; token from options).",
@@ -1463,16 +1498,48 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
     return True
 
 
-async def _update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Handle options updates by reloading the entry."""
-    await hass.config_entries.async_reload(entry.entry_id)
+async def _update_listener(
+    hass: HomeAssistant, entry: AirzoneConfigEntry, *, runtime: AirzoneRuntimeData
+) -> None:
+    """Reload only while the listener's runtime still owns the entry."""
+    if (
+        getattr(entry, "runtime_data", None) is runtime
+        and not runtime.closing
+        and not hass.is_stopping
+    ):
+        await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _clear_notification_fallback_if_idle(
+    hass: HomeAssistant, retiring_entry: AirzoneConfigEntry
+) -> None:
+    if not any(
+        entry is not retiring_entry
+        and (runtime := getattr(entry, "runtime_data", None)) is not None
+        and not runtime.closing
+        for entry in hass.config_entries.async_entries(DOMAIN)
+    ):
+        _NOTIFY_FMT_FALLBACK_LOGGED.clear()
+
+
+def _cancel_online_timers(entry: AirzoneConfigEntry, bucket: dict[str, Any]) -> None:
+    for state in bucket.get("notify_state", {}).values():
+        cancel = state.get("online_cancel")
+        if callable(cancel):
+            try:
+                cancel()
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug(
+                    "Cancel handle failed for config entry %s: %s", entry.entry_id, err
+                )
+        state["online_cancel"] = None
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> bool:
     """Unload a config entry."""
-    bucket = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
-    coordinator = bucket.get("coordinator")
-    manager = bucket.get("sync_manager")
+    runtime = getattr(entry, "runtime_data", None)
+    bucket = runtime.state if runtime else {}
+    manager = runtime.sync_manager if runtime else None
     try:
         unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     except Exception:  # noqa: BLE001
@@ -1490,12 +1557,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> 
 
     # Tear down the captured runtime. A replacement may have appeared while
     # platform unload or manager shutdown awaited its own tasks.
-    if bucket.get("coordinator") is not coordinator:
+    if getattr(entry, "runtime_data", None) is not runtime:
         return unload_ok
-    if unload_ok:
-        bucket["closing"] = True
+    if unload_ok and runtime is not None:
+        runtime.closing = True
         cancel_post_write_refresh(bucket)
-        if api := bucket.get("api"):
+        if api := runtime.api:
             api.suspend(auth=False)
         if task := bucket.get("sleep_expiry_task"):
             task.cancel()
@@ -1507,51 +1574,38 @@ async def async_unload_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> 
             cancel()
         await manager.close()
 
-    if bucket.get("coordinator") is not coordinator:
+    if getattr(entry, "runtime_data", None) is not runtime:
         return unload_ok
     notify_state = bucket.get("notify_state", {})
-    for dev_id, st in notify_state.items():
-        cancel = st.get("online_cancel")
-        if callable(cancel):
-            try:
-                cancel()
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.debug(
-                    "Cancel handle failed during unload for config entry %s: %s",
-                    entry.entry_id,
-                    err,
-                )
-        st["online_cancel"] = None
-        if unload_ok and hass.data.get(DOMAIN, {}).get(entry.entry_id) is bucket:
+    _cancel_online_timers(entry, bucket)
+    for dev_id in notify_state:
+        if unload_ok and getattr(entry, "runtime_data", None) is runtime:
             offline_nid = f"{PN_KEY_PREFIX}{entry.entry_id}:{dev_id}"
             persistent_notification.async_dismiss(hass, offline_nid)
             persistent_notification.async_dismiss(hass, f"{offline_nid}:online")
 
     if unload_ok:
         if (
-            hass.data.get(DOMAIN, {}).get(entry.entry_id) is bucket
-            and (estimates := bucket.get("sleep_estimates")) is not None
+            getattr(entry, "runtime_data", None) is runtime
+            and runtime is not None
+            and (estimates := runtime.sleep_estimates) is not None
         ):
             await estimates.async_flush()
-        if bucket.get("coordinator") is not coordinator:
+        if getattr(entry, "runtime_data", None) is not runtime:
             return unload_ok
         bucket.pop("device_locks", None)
         if uncertain_power := bucket.get("uncertain_power"):
             uncertain_power.clear()
         notify_state.clear()
-        domain_bucket = hass.data.get(DOMAIN, {})
-        if domain_bucket.get(entry.entry_id) is bucket:
-            domain_bucket.pop(entry.entry_id, None)
-            if not domain_bucket:
-                _NOTIFY_FMT_FALLBACK_LOGGED.clear()
+        _clear_notification_fallback_if_idle(hass, entry)
 
     return unload_ok
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> None:
     """Remove persisted Sleep display estimates with the config entry."""
-    bucket = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
-    if (estimates := bucket.get("sleep_estimates")) is not None:
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime and (estimates := runtime.sleep_estimates) is not None:
         await estimates.async_remove()
     else:
         await async_remove_estimates(hass, entry.entry_id)

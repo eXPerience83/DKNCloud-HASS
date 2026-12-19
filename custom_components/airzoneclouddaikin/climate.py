@@ -176,11 +176,9 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
         if hass is None:
             return False
 
-        bucket = hass.data.get(DOMAIN, {}).get(self._entry_id, {})
-        if bucket:
-            return bool(bucket.get("heat_cool_opt_in"))
-
         entry = hass.config_entries.async_get_entry(self._entry_id)
+        if (runtime := getattr(entry, "runtime_data", None)) is not None:
+            return runtime.heat_cool_opt_in
         if entry:
             return bool(entry.options.get(CONF_ENABLE_HEAT_COOL, False))
         return False

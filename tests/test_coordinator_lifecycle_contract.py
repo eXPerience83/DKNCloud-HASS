@@ -17,6 +17,7 @@ from yarl import URL
 
 import custom_components.airzoneclouddaikin as integration
 from custom_components.airzoneclouddaikin.const import DOMAIN
+from tests.runtime_fixtures import ensure_runtime, install_runtime, runtime_for
 
 
 def _auth_failure() -> ClientResponseError:
@@ -59,6 +60,7 @@ async def test_two_installations_fetch_concurrently_without_external_io(
                 }
             ]
 
+    ensure_runtime(hass, entry)
     task = asyncio.create_task(integration._async_update_data(hass, entry, FakeAPI()))
     try:
         await asyncio.wait_for(both_started.wait(), timeout=3)
@@ -67,7 +69,7 @@ async def test_two_installations_fetch_concurrently_without_external_io(
         release.set()
     data = await asyncio.wait_for(task, timeout=3)
     assert set(data) == {"unit-first", "unit-second"}
-    assert hass.data[DOMAIN][entry.entry_id]["has_successful_snapshot"] is True
+    assert runtime_for(hass, entry.entry_id).state["has_successful_snapshot"] is True
 
 
 async def test_devices_without_server_id_use_normalized_mac_fallback(
@@ -88,6 +90,7 @@ async def test_devices_without_server_id_use_normalized_mac_fallback(
                 {"name": "unknown", "scenary": "occupied"},
             ]
 
+    ensure_runtime(hass, entry)
     data = await integration._async_update_data(hass, entry, FakeAPI())
     assert set(data) == {"aa:bb:cc:dd"}
     assert data["aa:bb:cc:dd"]["id"] == "aa:bb:cc:dd"
@@ -107,6 +110,7 @@ async def test_fetch_installations_401_requests_native_reauth(
             raise _auth_failure()
 
     with pytest.raises(ConfigEntryAuthFailed, match="401"):
+        ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, FakeAPI())
 
 
@@ -130,6 +134,7 @@ async def test_fetch_devices_401_uses_native_auth_failure_even_if_other_succeeds
             return [{"id": "dev-1", "scenary": "occupied"}]
 
     with pytest.raises(ConfigEntryAuthFailed, match="401"):
+        ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, FakeAPI())
 
 
@@ -149,6 +154,7 @@ async def test_fetch_devices_cancellation_is_not_swallowed(
             raise asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
+        ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, FakeAPI())
 
 
@@ -241,7 +247,7 @@ async def test_unload_only_cancels_timers_and_removes_its_own_runtime(
     }
     successor = {"coordinator": object(), "pending_refresh": Mock()}
     timer = old["pending_refresh"]
-    hass.data[DOMAIN] = {entry.entry_id: old}
+    old_runtime = install_runtime(hass, entry, old)
     monkeypatch.setattr(
         hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)
     )
@@ -250,7 +256,7 @@ async def test_unload_only_cancels_timers_and_removes_its_own_runtime(
     try:
         async with asyncio.timeout(5):
             await closing.wait()
-            hass.data[DOMAIN][entry.entry_id] = successor
+            install_runtime(hass, entry.entry_id, successor)
             finish_close.set()
             assert await task
     finally:
@@ -258,8 +264,8 @@ async def test_unload_only_cancels_timers_and_removes_its_own_runtime(
         await asyncio.gather(task, return_exceptions=True)
 
     timer.assert_called_once_with()
-    assert old["closing"]
-    assert hass.data[DOMAIN][entry.entry_id] is successor
+    assert old_runtime.closing
+    assert runtime_for(hass, entry.entry_id).state is successor
     successor["pending_refresh"].assert_not_called()
 
 
@@ -292,12 +298,13 @@ async def test_retired_polling_refresh_cannot_continue_or_publish(
     )
     original = {"coordinator": object()}
     successor = {"coordinator": object()}
-    hass.data[DOMAIN] = {entry.entry_id: original}
+    install_runtime(hass, entry, original)
+    ensure_runtime(hass, entry)
     task = asyncio.create_task(integration._async_update_data(hass, entry, api))
     try:
         async with asyncio.timeout(5):
             await started.wait()
-            hass.data[DOMAIN][entry.entry_id] = successor
+            install_runtime(hass, entry.entry_id, successor)
             release.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -305,8 +312,8 @@ async def test_retired_polling_refresh_cannot_continue_or_publish(
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
-    assert hass.data[DOMAIN][entry.entry_id] is successor
-    assert set(successor) == {"coordinator"}
+    assert runtime_for(hass, entry.entry_id).state is successor
+    assert not successor
     assert "last_data" not in original
     api.fetch_installations.assert_awaited_once_with()
     assert api.fetch_devices.await_count == (phase == "devices")
@@ -321,7 +328,9 @@ async def test_rest_polling_clears_only_the_uncertainty_seen_at_get_start(hass):
 
     entry = MockConfigEntry(domain=DOMAIN)
     uncertain = {}
-    bucket = hass.data.setdefault(DOMAIN, {}).setdefault(entry.entry_id, {})
+    bucket = (
+        runtime_for(hass, entry.entry_id) or install_runtime(hass, entry.entry_id, {})
+    ).state
     bucket["uncertain_power"] = uncertain
     entered, release = asyncio.Event(), asyncio.Event()
     calls = 0
@@ -342,6 +351,7 @@ async def test_rest_polling_clears_only_the_uncertainty_seen_at_get_start(hass):
         fetch_devices=fetch,
     )
     async with asyncio.timeout(3):
+        ensure_runtime(hass, entry)
         old = asyncio.create_task(_async_update_data(hass, entry, api))
         await entered.wait()
         marker = uncertain["unit"] = object()
@@ -354,3 +364,55 @@ async def test_rest_polling_clears_only_the_uncertainty_seen_at_get_start(hass):
         await _async_update_data(hass, entry, api)
         assert not uncertain
     assert calls == 3
+
+
+@pytest.mark.parametrize("phase", ["refresh", "forward", "cancel_forward"])
+async def test_failed_setup_retires_runtime_before_retry(
+    hass, dkn_config_entry_factory, monkeypatch, phase
+):
+    """First refresh and forwarding share one owner, retired on failure."""
+    from unittest.mock import AsyncMock, Mock
+
+    from homeassistant.exceptions import ConfigEntryNotReady
+
+    entry = dkn_config_entry_factory()
+    entry.add_to_hass(hass)
+    snapshots = []
+    api = Mock()
+    monkeypatch.setattr(integration, "AirzoneAPI", Mock(return_value=api))
+    monkeypatch.setattr(integration, "build_verified_adapter", Mock(return_value=None))
+    flush = AsyncMock()
+    monkeypatch.setattr(integration.SleepEstimateStore, "async_flush", flush)
+
+    async def refresh(coordinator):
+        runtime = entry.runtime_data
+        snapshots.append(runtime)
+        assert not runtime.closing
+        assert runtime.coordinator is coordinator
+        assert runtime.api is coordinator.api
+        if phase == "refresh":
+            raise ConfigEntryNotReady("synthetic retry")
+
+    async def forward(forwarded_entry, _platforms):
+        assert forwarded_entry.runtime_data is snapshots[-1]
+        if phase == "cancel_forward":
+            raise asyncio.CancelledError
+        raise RuntimeError("synthetic forwarding failure")
+
+    monkeypatch.setattr(
+        integration.AirzoneCoordinator, "async_config_entry_first_refresh", refresh
+    )
+    monkeypatch.setattr(hass.config_entries, "async_forward_entry_setups", forward)
+    error = {
+        "refresh": ConfigEntryNotReady,
+        "forward": RuntimeError,
+        "cancel_forward": asyncio.CancelledError,
+    }[phase]
+    for _ in range(2):
+        with pytest.raises(error):
+            await integration.async_setup_entry(hass, entry)
+        assert not hasattr(entry, "runtime_data")
+        assert snapshots[-1].closing
+        assert DOMAIN not in hass.data
+    assert snapshots[0] is not snapshots[1]
+    assert flush.await_count == 2

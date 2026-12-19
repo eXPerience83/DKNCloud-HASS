@@ -90,9 +90,7 @@ async def test_sync_mode_sensors_are_per_device_readonly_and_user_disableable(
     state = {"device_a": "push", "device_b": "rest_fallback"}
     sync_manager = Mock()
     sync_manager.mode.side_effect = state.get
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-        "sync_manager": sync_manager,
-    }
+    entry.runtime_data.sync_manager = sync_manager
     added_entities: list[Any] = []
     await sensor.async_setup_entry(hass, entry, added_entities.extend)
     modes = {

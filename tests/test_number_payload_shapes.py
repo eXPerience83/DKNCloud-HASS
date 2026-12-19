@@ -17,6 +17,7 @@ from custom_components.airzoneclouddaikin.number import (
     DKNUnoccupiedCoolMaxNumber,
     DKNUnoccupiedHeatMinNumber,
 )
+from tests.runtime_fixtures import install_runtime, retire_runtime, runtime_for
 
 
 class DummyAPI:
@@ -56,11 +57,13 @@ def _make_entity(
     """Instantiate a number entity with a fake coordinator and API."""
     entry_id = "entry"
     device_id = "dev1"
-    hass.data.setdefault(DOMAIN, {}).setdefault(entry_id, {})["optimistic"] = {}
+    (runtime_for(hass, entry_id) or install_runtime(hass, entry_id, {})).state[
+        "optimistic"
+    ] = {}
 
     api = DummyAPI()
     coordinator = dummy_coordinator_factory({device_id: device_data}, api)
-    hass.data[DOMAIN][entry_id]["coordinator"] = coordinator
+    runtime_for(hass, entry_id).coordinator = coordinator
 
     entity = entity_cls(
         coordinator=coordinator,
@@ -153,7 +156,7 @@ async def test_number_ambiguous_put_requests_readback_without_optimistic_success
 
     api.put_device_fields = ambiguous_put
     manager = Mock()
-    hass.data[DOMAIN]["entry"]["sync_manager"] = manager
+    runtime_for(hass, "entry").sync_manager = manager
 
     with pytest.raises(failure):
         await entity.async_set_native_value(value)
@@ -184,7 +187,7 @@ async def test_number_known_unsent_cooldown_does_not_request_readback(
 
     api.put_device_fields = unsent
     manager = Mock()
-    hass.data[DOMAIN]["entry"]["sync_manager"] = manager
+    runtime_for(hass, "entry").sync_manager = manager
 
     with pytest.raises(CommandNotSentCooldown):
         await entity.async_set_native_value(40)
@@ -247,9 +250,9 @@ async def test_late_successful_number_put_cannot_update_unloaded_entry(
     entity, api = _make_entity(
         hass, dummy_coordinator_factory, entity_cls, device_data={field: initial}
     )
-    bucket = hass.data[DOMAIN]["entry"]
+    bucket = runtime_for(hass, "entry").state
     manager = Mock()
-    bucket["sync_manager"] = manager
+    runtime_for(hass, "entry").sync_manager = manager
     writes: list[dict[str, Any]] = []
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -265,11 +268,11 @@ async def test_late_successful_number_put_cannot_update_unloaded_entry(
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
         if unload_status == "removed":
-            hass.data[DOMAIN].pop("entry")
+            retire_runtime(hass, "entry")
         elif unload_status == "replaced":
-            hass.data[DOMAIN]["entry"] = {"sync_manager": Mock()}
+            install_runtime(hass, "entry", {"sync_manager": Mock()})
         else:
-            bucket["closing"] = True
+            runtime_for(hass, "entry").closing = True
     finally:
         release.set()
 
@@ -279,9 +282,9 @@ async def test_late_successful_number_put_cannot_update_unloaded_entry(
     state_updates.assert_not_called()
     manager.request_recovery.assert_not_called()
     if unload_status == "removed":
-        assert "entry" not in hass.data[DOMAIN]
+        assert runtime_for(hass, "entry") is None
     elif unload_status == "replaced":
-        hass.data[DOMAIN]["entry"]["sync_manager"].request_recovery.assert_not_called()
+        runtime_for(hass, "entry").sync_manager.request_recovery.assert_not_called()
 
 
 async def test_replaced_entry_ignores_late_ambiguous_number_put(
@@ -307,15 +310,15 @@ async def test_replaced_entry_ignores_late_ambiguous_number_put(
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
         new_manager = Mock()
-        hass.data[DOMAIN]["entry"] = {"sync_manager": new_manager}
+        install_runtime(hass, "entry", {"sync_manager": new_manager})
     finally:
         release.set()
 
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(task, timeout=3)
     new_manager.request_recovery.assert_not_called()
-    assert "optimistic" not in hass.data[DOMAIN]["entry"]
-    assert "uncertain_fields" not in hass.data[DOMAIN]["entry"]
+    assert "optimistic" not in runtime_for(hass, "entry").state
+    assert "uncertain_fields" not in runtime_for(hass, "entry").state
 
 
 @pytest.mark.parametrize("unload_status", ["removed", "closing"])
@@ -333,7 +336,6 @@ async def test_queued_number_put_does_not_send_after_unload(
         DKNSleepTimeNumber,
         device_data={"sleep_time": 30},
     )
-    bucket = hass.data[DOMAIN]["entry"]
     lock = acquire_device_lock(hass, "entry", "dev1")
     await lock.acquire()
     try:
@@ -341,16 +343,16 @@ async def test_queued_number_put_does_not_send_after_unload(
         await asyncio.sleep(0)
         assert not task.done()
         if unload_status == "removed":
-            hass.data[DOMAIN].pop("entry")
+            retire_runtime(hass, "entry")
         else:
-            bucket["closing"] = True
+            runtime_for(hass, "entry").closing = True
     finally:
         lock.release()
 
     await asyncio.wait_for(task, timeout=3)
     assert api.calls == []
     if unload_status == "removed":
-        assert "entry" not in hass.data[DOMAIN]
+        assert runtime_for(hass, "entry") is None
 
 
 @pytest.mark.asyncio
@@ -376,7 +378,7 @@ async def test_sleep_time_payload_is_root_level(
         expected_minutes=30,
         sleep_started_at_utc=dt_util.utcnow(),
     )
-    hass.data[DOMAIN]["entry"]["sleep_tracking"] = {"dev1": tracking}
+    runtime_for(hass, "entry").state["sleep_tracking"] = {"dev1": tracking}
     assert tracking.end is not None
     await entity.async_set_native_value(40)
 
@@ -592,8 +594,7 @@ async def test_explicit_number_restoration_after_failed_put(
     entity, api = _make_entity(
         hass, dummy_coordinator_factory, entity_cls, device_data={field: initial}
     )
-    bucket = hass.data[DOMAIN]["entry"]
-    manager = bucket["sync_manager"] = Mock()
+    manager = runtime_for(hass, "entry").sync_manager = Mock()
     await entity.async_set_native_value(initial)
     assert not api.calls
 
@@ -650,16 +651,15 @@ async def test_number_uncertainty_requires_fresh_applied_field(
     evidence,
 ):
     """An unrelated or older observation cannot resolve this field's uncertainty."""
-    from types import SimpleNamespace
 
     from custom_components.airzoneclouddaikin import _derive_state, _sleep_get_context
 
     entity, api = _make_entity(
         hass, dummy_coordinator_factory, entity_cls, device_data={field: initial}
     )
-    bucket = hass.data[DOMAIN]["entry"]
-    bucket["sync_manager"] = Mock()
-    entry = SimpleNamespace(entry_id="entry", options={})
+    bucket = runtime_for(hass, "entry").state
+    runtime_for(hass, "entry").sync_manager = Mock()
+    entry = hass.config_entries.async_get_entry("entry")
     old = _sleep_get_context(bucket)
     original_put = api.put_device_fields
 

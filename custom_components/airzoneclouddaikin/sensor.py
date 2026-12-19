@@ -308,9 +308,7 @@ async def async_setup_entry(
         specs += PII_SENSORS
 
     entities: list[AirzoneSensor] = []
-    manager: SyncManager | None = (
-        hass.data.get(DOMAIN, {}).get(entry.entry_id, {}).get("sync_manager")
-    )
+    manager = entry.runtime_data.sync_manager
     for device_id in list((coordinator.data or {}).keys()):
         for spec in specs:
             entities.append(AirzoneSensor(coordinator, device_id, *spec))

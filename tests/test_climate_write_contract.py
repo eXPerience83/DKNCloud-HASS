@@ -17,6 +17,7 @@ import custom_components.airzoneclouddaikin.climate as climate_module
 from custom_components.airzoneclouddaikin.climate import AirzoneClimate
 from custom_components.airzoneclouddaikin.const import DOMAIN
 from custom_components.airzoneclouddaikin.helpers import async_auto_exit_sleep_if_needed
+from tests.runtime_fixtures import install_runtime, retire_runtime, runtime_for
 
 
 def _climate(
@@ -50,11 +51,11 @@ def _climate(
         "max_limit_heat": 30,
     }
     api = SimpleNamespace(send_event=AsyncMock(), put_device_fields=AsyncMock())
-    hass.data.setdefault(DOMAIN, {}).setdefault("climate-entry", {})[
-        "heat_cool_opt_in"
-    ] = heat_cool_opt_in
+    (
+        runtime_for(hass, "climate-entry") or install_runtime(hass, "climate-entry", {})
+    ).heat_cool_opt_in = heat_cool_opt_in
     coordinator = dummy_coordinator_factory({"unit-1": dev}, api=api)
-    hass.data[DOMAIN]["climate-entry"]["coordinator"] = coordinator
+    runtime_for(hass, "climate-entry").coordinator = coordinator
     entity = AirzoneClimate(coordinator, "climate-entry", "unit-1")
     entity.hass = hass
     monkeypatch.setattr(entity, "async_write_ha_state", Mock())
@@ -149,7 +150,7 @@ async def test_climate_nonpower_ambiguous_p_write_requests_recovery(
     )
     api.send_event.side_effect = failure("unknown control result")
     manager = Mock()
-    hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
 
     with pytest.raises(failure):
         if setter == "temperature":
@@ -160,9 +161,9 @@ async def test_climate_nonpower_ambiguous_p_write_requests_recovery(
     events = [call.args[0]["event"] for call in api.send_event.await_args_list]
     assert [event["option"] for event in events] == [option]
     manager.request_recovery.assert_called_once_with("unit-1", require_fresh=True)
-    assert key not in hass.data[DOMAIN]["climate-entry"].get("optimistic", {}).get(
-        "unit-1", {}
-    )
+    assert key not in runtime_for(hass, "climate-entry").state.get(
+        "optimistic", {}
+    ).get("unit-1", {})
     entity.async_write_ha_state.assert_not_called()
 
 
@@ -179,7 +180,7 @@ async def test_climate_known_unsent_setpoint_does_not_request_recovery(
     entity, api = _climate(hass, dummy_coordinator_factory, monkeypatch, power="1")
     api.send_event.side_effect = CommandNotSentCooldown(hass.loop.time() + 60)
     manager = Mock()
-    hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
 
     with pytest.raises(CommandNotSentCooldown):
         await entity.async_set_temperature(temperature=23)
@@ -320,8 +321,8 @@ async def test_ambiguous_ordinary_preset_requests_readback_without_claiming_succ
         power="1",
     )
     manager = Mock()
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    bucket["sync_manager"] = manager
+    bucket = runtime_for(hass, "climate-entry").state
+    runtime_for(hass, "climate-entry").sync_manager = manager
     api.put_device_fields.side_effect = failure("scene result unknown")
 
     with pytest.raises(failure):
@@ -349,7 +350,7 @@ async def test_known_unsent_ordinary_preset_does_not_trigger_readback(
 
     entity, api = _climate(hass, dummy_coordinator_factory, monkeypatch)
     manager = Mock()
-    hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     api.put_device_fields.side_effect = CommandNotSentCooldown(hass.loop.time() + 60)
 
     with pytest.raises(CommandNotSentCooldown):
@@ -390,8 +391,7 @@ async def test_late_ordinary_preset_failure_does_not_recreate_unloaded_entry(
     started = asyncio.Event()
     release = asyncio.Event()
     manager = Mock()
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    bucket["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
 
     async def delayed_put(_device_id: str, _payload: dict[str, Any], **_kwargs) -> None:
         started.set()
@@ -403,9 +403,9 @@ async def test_late_ordinary_preset_failure_does_not_recreate_unloaded_entry(
     try:
         await asyncio.wait_for(started.wait(), timeout=2)
         if unload_status == "removed":
-            hass.data[DOMAIN].pop("climate-entry")
+            retire_runtime(hass, "climate-entry")
         else:
-            bucket["closing"] = True
+            runtime_for(hass, "climate-entry").closing = True
     finally:
         release.set()
 
@@ -415,9 +415,9 @@ async def test_late_ordinary_preset_failure_does_not_recreate_unloaded_entry(
     manager.request_recovery.assert_not_called()
     climate_module.schedule_post_write_refresh.assert_not_called()
     if unload_status == "removed":
-        assert "climate-entry" not in hass.data[DOMAIN]
+        assert runtime_for(hass, "climate-entry") is None
     else:
-        assert bucket["closing"] is True
+        assert runtime_for(hass, "climate-entry").closing is True
 
 
 @pytest.mark.parametrize("unload_status", ["removed", "closing", "replaced"])
@@ -429,9 +429,9 @@ async def test_late_successful_ordinary_preset_does_not_publish_after_unload(
 ) -> None:
     """A late accepted PUT must not recreate or update an unloaded entry."""
     entity, api = _climate(hass, dummy_coordinator_factory, monkeypatch)
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     manager = Mock()
-    bucket["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def held_put(_device_id: str, _payload: dict[str, Any], **_kwargs) -> None:
@@ -443,11 +443,11 @@ async def test_late_successful_ordinary_preset_does_not_publish_after_unload(
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
         if unload_status == "removed":
-            hass.data[DOMAIN].pop("climate-entry")
+            retire_runtime(hass, "climate-entry")
         elif unload_status == "replaced":
-            hass.data[DOMAIN]["climate-entry"] = {"sync_manager": Mock()}
+            install_runtime(hass, "climate-entry", {"sync_manager": Mock()})
         else:
-            bucket["closing"] = True
+            runtime_for(hass, "climate-entry").closing = True
     finally:
         release.set()
 
@@ -458,11 +458,11 @@ async def test_late_successful_ordinary_preset_does_not_publish_after_unload(
     assert "scenary" not in bucket.get("optimistic", {}).get("unit-1", {})
     entity.async_write_ha_state.assert_not_called()
     if unload_status == "removed":
-        assert "climate-entry" not in hass.data[DOMAIN]
+        assert runtime_for(hass, "climate-entry") is None
     elif unload_status == "replaced":
-        hass.data[DOMAIN]["climate-entry"][
-            "sync_manager"
-        ].request_recovery.assert_not_called()
+        runtime_for(
+            hass, "climate-entry"
+        ).sync_manager.request_recovery.assert_not_called()
 
 
 @pytest.mark.parametrize("method", ["turn_on", "set_hvac_mode"])
@@ -482,8 +482,8 @@ async def test_queued_wake_does_not_resurrect_unloaded_entry(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="sleep", power="0"
     )
-    domain_bucket = hass.data[DOMAIN]
-    original_bucket = domain_bucket["climate-entry"]
+    original_runtime = runtime_for(hass, "climate-entry")
+    original_bucket = original_runtime.state
     lock = acquire_device_lock(hass, "climate-entry", "unit-1")
     await lock.acquire()
     if method == "turn_on":
@@ -494,22 +494,22 @@ async def test_queued_wake_does_not_resurrect_unloaded_entry(
         await asyncio.sleep(0)
         assert not task.done()
         if entry_state == "removed":
-            domain_bucket.pop("climate-entry")
+            retire_runtime(hass, "climate-entry")
         elif entry_state == "closing":
-            original_bucket["closing"] = True
+            original_runtime.closing = True
         else:
-            domain_bucket["climate-entry"] = {"replacement": True}
+            install_runtime(hass, "climate-entry", {"replacement": True})
     finally:
         lock.release()
     await asyncio.wait_for(task, timeout=3)
     api.send_event.assert_not_awaited()
     api.put_device_fields.assert_not_awaited()
     if entry_state == "removed":
-        assert "climate-entry" not in domain_bucket
+        assert runtime_for(hass, "climate-entry") is None
     elif entry_state == "replaced":
-        assert domain_bucket["climate-entry"] == {"replacement": True}
+        assert runtime_for(hass, "climate-entry").state == {"replacement": True}
     else:
-        assert original_bucket["closing"] is True
+        assert original_runtime.closing is True
         assert "optimistic" not in original_bucket
 
 
@@ -524,12 +524,12 @@ async def test_stale_wake_called_after_unload_cannot_create_bucket(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="sleep", power="0"
     )
-    hass.data[DOMAIN].pop("climate-entry")
+    retire_runtime(hass, "climate-entry")
     if method == "turn_on":
         await entity.async_turn_on()
     else:
         await entity.async_set_hvac_mode(HVACMode.HEAT)
-    assert "climate-entry" not in hass.data[DOMAIN]
+    assert runtime_for(hass, "climate-entry") is None
     api.send_event.assert_not_awaited()
     api.put_device_fields.assert_not_awaited()
 
@@ -547,9 +547,9 @@ async def test_late_auto_sleep_cleanup_success_does_not_publish_after_unload(
     )
     entity.coordinator.data["unit-1"]["sleep_off_confirmed"] = True
     _arm_current_sleep_off_evidence(hass)
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     manager = Mock()
-    bucket["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def held_home(*_args: Any, **_kwargs: Any) -> None:
@@ -570,9 +570,9 @@ async def test_late_auto_sleep_cleanup_success_does_not_publish_after_unload(
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
         if unload_status == "removed":
-            hass.data[DOMAIN].pop("climate-entry")
+            retire_runtime(hass, "climate-entry")
         else:
-            bucket["closing"] = True
+            runtime_for(hass, "climate-entry").closing = True
     finally:
         release.set()
 
@@ -584,7 +584,7 @@ async def test_late_auto_sleep_cleanup_success_does_not_publish_after_unload(
     manager.request_recovery.assert_not_called()
     entity.async_write_ha_state.assert_not_called()
     if unload_status == "removed":
-        assert "climate-entry" not in hass.data[DOMAIN]
+        assert runtime_for(hass, "climate-entry") is None
 
 
 async def test_climate_exposes_sleep_overdue_as_reported_diagnostic(
@@ -656,7 +656,7 @@ def _arm_current_sleep_off_evidence(hass) -> None:
 
     from custom_components.airzoneclouddaikin import SleepTracking
 
-    hass.data[DOMAIN]["climate-entry"]["sleep_tracking"] = {
+    runtime_for(hass, "climate-entry").state["sleep_tracking"] = {
         "unit-1": SleepTracking(
             last_scenary="sleep",
             sleep_started_at_utc=dt_util.utcnow() - timedelta(minutes=6),
@@ -665,7 +665,7 @@ def _arm_current_sleep_off_evidence(hass) -> None:
         )
     }
 
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     bucket["sleep_tracking"]["unit-1"].off_observed = True
 
 
@@ -719,11 +719,11 @@ async def test_ambiguous_explicit_home_away_blocks_old_sleep_cleanup(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="sleep", power="0"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     _arm_current_sleep_off_evidence(hass)
     api.async_set_scenary = AsyncMock()
     manager = Mock()
-    bucket["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     api.put_device_fields.side_effect = failure()
 
     with pytest.raises(failure):
@@ -761,9 +761,9 @@ async def test_proven_unsent_explicit_home_away_does_not_fence(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="sleep", power="0"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     manager = Mock()
-    bucket["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     api.put_device_fields.side_effect = CommandNotSentCooldown(hass.loop.time() + 300)
 
     with pytest.raises(CommandNotSentCooldown):
@@ -791,7 +791,7 @@ async def test_sleep_on_to_off_during_ambiguous_manual_exit(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="sleep", power="1"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     bucket["sleep_tracking"] = {
         "unit-1": SleepTracking(
             last_scenary="sleep",
@@ -801,7 +801,7 @@ async def test_sleep_on_to_off_during_ambiguous_manual_exit(
         )
     }
     manager = Mock()
-    bucket["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     api.async_set_scenary = AsyncMock()
     write_entered = asyncio.Event()
     release_write = asyncio.Event()
@@ -820,7 +820,7 @@ async def test_sleep_on_to_off_during_ambiguous_manual_exit(
         # Realistic OFF telemetry arrives while the manual PUT remains pending.
         # One complete applied observation satisfies the active-session gate.
         entity.coordinator.data["unit-1"]["power"] = "0"
-        entry = SimpleNamespace(entry_id="climate-entry", options={})
+        entry = hass.config_entries.async_get_entry("climate-entry")
         from custom_components.airzoneclouddaikin import (
             _sleep_get_context as climate_get_context,
         )
@@ -884,9 +884,9 @@ async def test_known_unsent_first_step_does_not_mark_ambiguous(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="sleep", power="0"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     manager = Mock()
-    bucket["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     api.put_device_fields.side_effect = CommandNotSentCooldown(hass.loop.time() + 300)
     with pytest.raises(CommandNotSentCooldown):
         await entity.async_set_preset_mode("home")
@@ -1006,7 +1006,7 @@ async def test_ambiguous_climate_p1_requests_readback_without_overlay(
 
     api.send_event.side_effect = ambiguous
     manager = Mock()
-    hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
 
     with pytest.raises(failure):
         await getattr(entity, method)()
@@ -1061,7 +1061,7 @@ async def test_known_unsent_p1_does_not_request_readback(
     entity, api = _climate(hass, dummy_coordinator_factory, monkeypatch, power="1")
     api.send_event.side_effect = CommandNotSentCooldown(hass.loop.time() + 60)
     manager = Mock()
-    hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
 
     with pytest.raises(CommandNotSentCooldown):
         await entity.async_turn_off()
@@ -1307,7 +1307,9 @@ async def test_hvac_off_avoids_duplicate_p1_after_pending_power_off(
         api.send_event.assert_not_awaited()
 
     assert entity._overlay_value("power", initial_power) == "0"
-    device_overlays = hass.data[DOMAIN]["climate-entry"]["optimistic"].get("unit-1", {})
+    device_overlays = (
+        runtime_for(hass, "climate-entry").state["optimistic"].get("unit-1", {})
+    )
     assert "mode" not in device_overlays
 
 
@@ -1453,7 +1455,7 @@ async def test_reselect_active_mode_waits_for_inflight_away_ack(
         await asyncio.wait_for(started.wait(), timeout=2)
         active_mode = asyncio.create_task(entity.async_set_hvac_mode(HVACMode.COOL))
         await asyncio.sleep(0)
-        assert hass.data[DOMAIN]["climate-entry"]["power_intents"]["unit-1"] == 1
+        assert runtime_for(hass, "climate-entry").state["power_intents"]["unit-1"] == 1
         assert not active_mode.done()
         assert entity.preset_mode == "home"
     finally:
@@ -1639,7 +1641,7 @@ async def test_off_takes_priority_over_away_exit(
     switch.hass = hass
     monkeypatch.setattr(switch, "async_write_ha_state", Mock())
     manager = Mock()
-    hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     power_dispatched, release = asyncio.Event(), asyncio.Event()
     order = []
 
@@ -1880,7 +1882,7 @@ async def test_partial_hvac_power_on_failure_requests_readback_without_replaying
     api.send_event.side_effect = [None, failure("P2 did not confirm")]
     manager = Mock()
     if with_manager:
-        hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+        runtime_for(hass, "climate-entry").sync_manager = manager
 
     with pytest.raises(failure):
         await entity.async_set_hvac_mode(HVACMode.HEAT)
@@ -1889,7 +1891,9 @@ async def test_partial_hvac_power_on_failure_requests_readback_without_replaying
     assert [event["option"] for event in commands] == ["P1", "P2"]
     assert [event["value"] for event in commands] == [1, "2"]
     assert entity._overlay_value("power", entity._device["power"]) == "1"
-    assert "mode" not in hass.data[DOMAIN]["climate-entry"]["optimistic"]["unit-1"]
+    assert (
+        "mode" not in runtime_for(hass, "climate-entry").state["optimistic"]["unit-1"]
+    )
     entity.async_write_ha_state.assert_called_once()
     if with_manager:
         manager.request_recovery.assert_called_once_with("unit-1", require_fresh=True)
@@ -1921,7 +1925,7 @@ async def test_ambiguous_hvac_p2_only_failure_requests_readback(
     api.send_event.side_effect = ambiguous
     manager = Mock()
     if with_manager:
-        hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+        runtime_for(hass, "climate-entry").sync_manager = manager
 
     with pytest.raises(failure):
         await entity.async_set_hvac_mode(HVACMode.HEAT)
@@ -1954,7 +1958,7 @@ async def test_unsent_hvac_p2_only_write_does_not_request_recovery(
     )
     api.send_event.side_effect = CommandNotSentCooldown(hass.loop.time() + 60)
     manager = Mock()
-    hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
 
     with pytest.raises(CommandNotSentCooldown):
         await entity.async_set_hvac_mode(HVACMode.HEAT)
@@ -2192,19 +2196,20 @@ async def test_partial_mode_command_stays_with_its_runtime(
     hass, dummy_coordinator_factory, monkeypatch, lifecycle
 ) -> None:
     """Cancel real API work on unload or fail P2 after the runtime changes."""
-    from pytest_homeassistant.common import MockConfigEntry
 
     from custom_components.airzoneclouddaikin import async_unload_entry
     from custom_components.airzoneclouddaikin.airzone_api import AirzoneAPI
 
     entity, _ = _climate(hass, dummy_coordinator_factory, monkeypatch, power="0")
-    entry = MockConfigEntry(domain=DOMAIN, entry_id=entity._entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    entry = hass.config_entries.async_get_entry(entity._entry_id)
+    bucket = runtime_for(hass, entry.entry_id).state
     api = AirzoneAPI("test", Mock(), token="synthetic")
     old_manager = Mock(close=AsyncMock())
-    bucket.update(api=api, coordinator=entity.coordinator, sync_manager=old_manager)
+    entry.runtime_data.api = api
+    entry.runtime_data.sync_manager = old_manager
     entity.coordinator.api = api
-    successor = {"coordinator": Mock(), "sync_manager": Mock()}
+    new_manager = Mock()
+    successor = {"coordinator": Mock(), "sync_manager": new_manager}
     blocked = asyncio.Event()
     release = asyncio.Event()
     commands = []
@@ -2228,7 +2233,7 @@ async def test_partial_mode_command_stays_with_its_runtime(
         async with asyncio.timeout(5):
             await blocked.wait()
             if lifecycle == "replacement":
-                hass.data[DOMAIN][entry.entry_id] = successor
+                install_runtime(hass, entry.entry_id, successor)
             else:
                 assert (await async_unload_entry(hass, entry)) is (
                     lifecycle == "unload"
@@ -2245,10 +2250,9 @@ async def test_partial_mode_command_stays_with_its_runtime(
     assert commands == [("P1", 1), ("P2", "2")]
     assert not api._pending
     climate_module.schedule_post_write_refresh.assert_not_called()
-    successor["sync_manager"].request_recovery.assert_not_called()
-    assert set(successor) == {"coordinator", "sync_manager"}
+    new_manager.request_recovery.assert_not_called()
     if lifecycle == "failed_unload":
-        assert hass.data[DOMAIN][entry.entry_id] is bucket
+        assert runtime_for(hass, entry.entry_id).state is bucket
         assert bucket["optimistic"]["unit-1"]["power"]["value"] == "1"
         entity.async_write_ha_state.assert_called_once()
         old_manager.request_recovery.assert_called_once_with(
@@ -2258,7 +2262,7 @@ async def test_partial_mode_command_stays_with_its_runtime(
         entity.async_write_ha_state.assert_not_called()
         old_manager.request_recovery.assert_not_called()
         if lifecycle == "unload":
-            assert entry.entry_id not in hass.data[DOMAIN]
+            assert entry.runtime_data.closing
 
 
 @pytest.mark.parametrize("command", ["climate_p1", "climate_p2", "switch"])
@@ -2274,9 +2278,9 @@ async def test_late_accepted_command_cannot_write_into_successor(
         monkeypatch,
         power="1" if command == "climate_p2" else "0",
     )
-    bucket = hass.data[DOMAIN][climate._entry_id]
-    bucket["coordinator"] = climate.coordinator
-    successor = {"coordinator": Mock(), "sync_manager": Mock()}
+    runtime_for(hass, "climate-entry").coordinator = climate.coordinator
+    new_manager = Mock()
+    successor = {"coordinator": Mock(), "sync_manager": new_manager}
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -2297,7 +2301,7 @@ async def test_late_accepted_command_cannot_write_into_successor(
     try:
         async with asyncio.timeout(5):
             await started.wait()
-            hass.data[DOMAIN][climate._entry_id] = successor
+            install_runtime(hass, climate._entry_id, successor)
             release.set()
             await task
     finally:
@@ -2309,8 +2313,8 @@ async def test_late_accepted_command_cannot_write_into_successor(
         "P2" if command == "climate_p2" else "P1"
     )
     entity.async_write_ha_state.assert_not_called()
-    assert set(successor) == {"coordinator", "sync_manager"}
-    successor["sync_manager"].request_recovery.assert_not_called()
+    assert not successor
+    new_manager.request_recovery.assert_not_called()
 
 
 async def test_latest_power_survives_ambiguous_p1(
@@ -2330,7 +2334,7 @@ async def test_latest_power_survives_ambiguous_p1(
         Mock(),
     )
     manager = Mock()
-    hass.data[DOMAIN]["climate-entry"]["sync_manager"] = manager
+    runtime_for(hass, "climate-entry").sync_manager = manager
     commands = []
 
     async def send(payload, **callbacks):
@@ -2380,7 +2384,7 @@ async def test_delayed_switch_delegation_keeps_original_intent_order(
         async with asyncio.timeout(3):
             await entered.wait()
             if replace_entry:
-                hass.data[DOMAIN].pop("climate-entry")
+                retire_runtime(hass, "climate-entry")
                 entity, successor_api = _climate(
                     hass, dummy_coordinator_factory, monkeypatch, power="0"
                 )
@@ -2424,7 +2428,6 @@ async def test_traced_p1_cancellation_boundaries(
     from aiohttp import web
     from aiohttp.client_proto import ResponseHandler
     from aiohttp.http_writer import StreamWriter
-    from pytest_homeassistant.common import MockConfigEntry
 
     from custom_components.airzoneclouddaikin import (
         airzone_api,
@@ -2434,8 +2437,8 @@ async def test_traced_p1_cancellation_boundaries(
     from custom_components.airzoneclouddaikin.helpers import acquire_device_lock
 
     entity, _ = _climate(hass, dummy_coordinator_factory, monkeypatch, power="0")
-    entry = MockConfigEntry(domain=DOMAIN, entry_id=entity._entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    entry = hass.config_entries.async_get_entry(entity._entry_id)
+    bucket = runtime_for(hass, entry.entry_id).state
     manager = Mock(close=AsyncMock())
     lock = acquire_device_lock(hass, entry.entry_id, "unit-1")
     reached, release = asyncio.Event(), asyncio.Event()
@@ -2488,7 +2491,8 @@ async def test_traced_p1_cancellation_boundaries(
     api = entity.coordinator.api = airzone_api.AirzoneAPI(
         "synthetic@example.invalid", session
     )
-    bucket.update(api=api, sync_manager=manager)
+    entry.runtime_data.api = api
+    entry.runtime_data.sync_manager = manager
     connect = session.connector.connect
     request = api._request
 
@@ -2609,7 +2613,7 @@ async def test_traced_p1_cancellation_boundaries(
     elif boundary == "unload":
         assert retained_lock
         assert received == [1]
-        assert entry.entry_id not in hass.data.get(DOMAIN, {})
+        assert entry.runtime_data.closing
         manager.request_recovery.assert_not_called()
     else:
         if boundary == "failed_unload":
@@ -2697,7 +2701,7 @@ async def test_superseded_p2_keeps_readback_if_newer_off_never_dispatches(
 
     entity, api = _climate(hass, dummy_coordinator_factory, monkeypatch, power="0")
     manager = Mock()
-    hass.data[DOMAIN][entity._entry_id]["sync_manager"] = manager
+    runtime_for(hass, entity._entry_id).sync_manager = manager
     started, release, queued = (asyncio.Event() for _ in range(3))
     lock = acquire_device_lock(hass, entity._entry_id, "unit-1")
     acquire = lock.acquire
@@ -2735,8 +2739,10 @@ async def test_explicit_off_after_p2_timeout_and_power_overlay_expiry(
 ):
     """Cached OFF cannot suppress the explicit OFF after a partial wake."""
     entity, api = _climate(hass, dummy_coordinator_factory, monkeypatch, power="0")
-    bucket = hass.data[DOMAIN][entity._entry_id]
-    manager = bucket["sync_manager"] = Mock()  # Record readback without applying it.
+    bucket = runtime_for(hass, entity._entry_id).state
+    manager = runtime_for(hass, "climate-entry").sync_manager = (
+        Mock()
+    )  # Record readback without applying it.
     commands = []
 
     async def send(payload, **_kwargs):
@@ -2775,12 +2781,12 @@ async def test_ambiguous_away_exit_preserves_sleep_entry_readback(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="vacant", power="0"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    manager = bucket["sync_manager"] = Mock()
+    bucket = runtime_for(hass, "climate-entry").state
+    manager = runtime_for(hass, "climate-entry").sync_manager = Mock()
     data = entity.coordinator.data
     device = data["unit-1"]
     device["sleep_time"] = 30
-    entry = SimpleNamespace(entry_id="climate-entry", options={})
+    entry = hass.config_entries.async_get_entry("climate-entry")
     _derive_state(hass, entry, data)
 
     async def ambiguous_put(_device_id, payload, *, on_start, **_kwargs):
@@ -2854,17 +2860,16 @@ async def test_ambiguous_away_exit_preserves_sleep_entry_readback(
 async def test_sleep_reselection_requires_applied_home_before_new_cycle(
     hass, dummy_coordinator_factory, monkeypatch
 ):
-    from types import SimpleNamespace
 
     from custom_components.airzoneclouddaikin import _derive_state, _sleep_get_context
 
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="occupied", power="0"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     data = entity.coordinator.data
     data["unit-1"]["sleep_time"] = 30
-    entry = SimpleNamespace(entry_id="climate-entry", options={})
+    entry = hass.config_entries.async_get_entry("climate-entry")
     _derive_state(hass, entry, data)
     await entity.async_set_preset_mode("sleep")
     api.put_device_fields.assert_awaited_once()
@@ -2913,9 +2918,10 @@ async def test_on_confirms_home_before_power(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="sleep", power="0"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    entry = SimpleNamespace(
-        entry_id="climate-entry", options={"sleep_cleanup_enabled": False}
+    bucket = runtime_for(hass, "climate-entry").state
+    entry = hass.config_entries.async_get_entry("climate-entry")
+    hass.config_entries.async_update_entry(
+        entry, options={"sleep_cleanup_enabled": False}
     )
     _arm_current_sleep_off_evidence(hass)
     commands = []
@@ -2957,7 +2963,7 @@ async def test_manual_sleep_exit_422_preserves_prior_pending(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="sleep", power="0"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
+    bucket = runtime_for(hass, "climate-entry").state
     api.put_device_fields.side_effect = ClientResponseError(Mock(), (), status=422)
     with pytest.raises(ClientResponseError):
         await entity.async_set_preset_mode("home")
@@ -2994,8 +3000,8 @@ async def test_explicit_preset_after_ordinary_scene_outcome(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary=initial_scene
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    manager = bucket["sync_manager"] = Mock()
+    bucket = runtime_for(hass, "climate-entry").state
+    manager = runtime_for(hass, "climate-entry").sync_manager = Mock()
     server_scene = initial_scene
     dispatched = []
 
@@ -3054,8 +3060,8 @@ async def test_explicit_away_after_ambiguous_manual_home(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, scenary="vacant", power=power
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    manager = bucket["sync_manager"] = Mock()
+    bucket = runtime_for(hass, "climate-entry").state
+    manager = runtime_for(hass, "climate-entry").sync_manager = Mock()
     server_scene = "vacant"
     dispatched = []
 
@@ -3104,9 +3110,9 @@ async def test_ordinary_scene_uncertainty_requires_fresh_applied_get(
     from custom_components.airzoneclouddaikin import _derive_state, _sleep_get_context
 
     entity, api = _climate(hass, dummy_coordinator_factory, monkeypatch)
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    bucket["sync_manager"] = Mock()
-    entry = SimpleNamespace(entry_id="climate-entry", options={})
+    bucket = runtime_for(hass, "climate-entry").state
+    runtime_for(hass, "climate-entry").sync_manager = Mock()
+    entry = hass.config_entries.async_get_entry("climate-entry")
     data = entity.coordinator.data
     old_context = _sleep_get_context(bucket)
     api.put_device_fields.side_effect = TimeoutError("Scene acceptance unknown")
@@ -3142,8 +3148,8 @@ async def test_ordinary_scene_uncertainty_invalidates_previous_overlay(
 ):
     """An earlier ACK overlay cannot hide a subsequent uncertain scene change."""
     entity, api = _climate(hass, dummy_coordinator_factory, monkeypatch)
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    bucket["sync_manager"] = Mock()
+    bucket = runtime_for(hass, "climate-entry").state
+    runtime_for(hass, "climate-entry").sync_manager = Mock()
     await entity.async_set_preset_mode("away")
     assert entity.preset_mode == "away"
 
@@ -3182,8 +3188,8 @@ async def test_ordinary_scene_timeout_through_real_api_preserves_certainty(
     from custom_components.airzoneclouddaikin import airzone_api
 
     entity, _ = _climate(hass, dummy_coordinator_factory, monkeypatch)
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    manager = bucket["sync_manager"] = Mock()
+    bucket = runtime_for(hass, "climate-entry").state
+    manager = runtime_for(hass, "climate-entry").sync_manager = Mock()
     await entity.async_set_preset_mode("away")
     assert entity.preset_mode == "away"
     previous_overlay = bucket["optimistic"]["unit-1"]["scenary"]
@@ -3267,8 +3273,7 @@ async def test_explicit_mode_restoration_after_failed_p2(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, mode=initial_code, power="1"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    manager = bucket["sync_manager"] = Mock()
+    manager = runtime_for(hass, "climate-entry").sync_manager = Mock()
     await entity.async_set_hvac_mode(initial_mode)
     api.send_event.assert_not_awaited()
 
@@ -3319,9 +3324,9 @@ async def test_p2_uncertainty_requires_fresh_applied_mode(
     entity, api = _climate(
         hass, dummy_coordinator_factory, monkeypatch, mode="1", power="1"
     )
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    bucket["sync_manager"] = Mock()
-    entry = SimpleNamespace(entry_id="climate-entry", options={})
+    bucket = runtime_for(hass, "climate-entry").state
+    runtime_for(hass, "climate-entry").sync_manager = Mock()
+    entry = hass.config_entries.async_get_entry("climate-entry")
     data = entity.coordinator.data
     old = _sleep_get_context(bucket)
     api.send_event.side_effect = TimeoutError("P2 acceptance unknown")
@@ -3379,8 +3384,8 @@ async def test_p2_http_rejection_preserves_acknowledged_mode(
     from custom_components.airzoneclouddaikin import airzone_api
 
     entity, _ = _climate(hass, dummy_coordinator_factory, monkeypatch)
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    manager = bucket["sync_manager"] = Mock()
+    bucket = runtime_for(hass, "climate-entry").state
+    manager = runtime_for(hass, "climate-entry").sync_manager = Mock()
     received = []
 
     async def handler(request):
@@ -3455,8 +3460,8 @@ async def test_cancelled_field_write_respects_dispatch(
     )
 
     climate, _ = _climate(hass, dummy_coordinator_factory, monkeypatch)
-    bucket = hass.data[DOMAIN]["climate-entry"]
-    manager = bucket["sync_manager"] = Mock()
+    bucket = runtime_for(hass, "climate-entry").state
+    manager = runtime_for(hass, "climate-entry").sync_manager = Mock()
     entered, release = asyncio.Event(), asyncio.Event()
     received = []
 

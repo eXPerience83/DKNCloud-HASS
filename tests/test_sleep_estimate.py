@@ -8,7 +8,7 @@ import pytest
 
 import custom_components.airzoneclouddaikin as integration
 from custom_components.airzoneclouddaikin import sleep_estimate
-from custom_components.airzoneclouddaikin.const import DOMAIN
+from tests.runtime_fixtures import install_runtime
 
 
 @pytest.mark.parametrize(
@@ -132,9 +132,7 @@ async def test_remove_after_failed_unload_cancels_live_store(
     entry = dkn_config_entry_factory()
     now = datetime(2026, 1, 1, tzinfo=UTC)
     estimates = sleep_estimate.SleepEstimateStore(hass, entry.entry_id)
-    hass.data[DOMAIN] = {
-        entry.entry_id: {"sleep_estimates": estimates, "sync_manager": Mock()}
-    }
+    install_runtime(hass, entry, {"sleep_estimates": estimates, "sync_manager": Mock()})
     monkeypatch.setattr(
         hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)
     )

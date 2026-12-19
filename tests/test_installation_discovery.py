@@ -8,6 +8,7 @@ from homeassistant.helpers import entity_registry as er
 import custom_components.airzoneclouddaikin as integration
 from custom_components.airzoneclouddaikin.const import DOMAIN
 from custom_components.airzoneclouddaikin.request_budget import RequestBudget
+from tests.runtime_fixtures import ensure_runtime, runtime_for
 
 
 @pytest.mark.parametrize(
@@ -96,8 +97,8 @@ async def test_initial_refresh_and_rediscovery_use_same_installation_ids(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     try:
-        bucket = hass.data[DOMAIN][entry.entry_id]
-        manager = bucket["sync_manager"]
+        bucket = runtime_for(hass, entry.entry_id).state
+        manager = runtime_for(hass, entry.entry_id).sync_manager
         registry = er.async_get(hass)
         initial_calls = [call.args[0] for call in api.fetch_devices.await_args_list]
         initial_entity = registry.async_get_entity_id("climate", DOMAIN, "dev1_climate")
@@ -148,6 +149,7 @@ async def test_refresh_preserves_installation_when_nested_id_becomes_empty(
     api.fetch_installations = AsyncMock(return_value=[{"installation_id": "site"}])
     api.fetch_devices = AsyncMock(return_value=[dict(sample_device)])
 
+    ensure_runtime(hass, entry)
     first = await integration._async_update_data(hass, entry, api)
     assert set(first) == {"dev1"}
     api.fetch_devices.reset_mock()
@@ -158,6 +160,6 @@ async def test_refresh_preserves_installation_when_nested_id_becomes_empty(
 
     assert [call.args[0] for call in api.fetch_devices.await_args_list] == ["site"]
     assert set(second) == {"dev1"}
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
     assert bucket["device_installation_map"] == {"dev1": "site"}
     assert bucket["last_devices_by_inst"] == {"site": {"dev1"}}

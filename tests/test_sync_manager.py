@@ -889,7 +889,7 @@ async def test_transport_mode_transitions_are_per_device_and_do_not_fake_receipt
     ],
 )
 async def test_command_readback_freshness(demands, advance, devices, expected_reads):
-    from custom_components.airzoneclouddaikin.const import DOMAIN
+    from custom_components.airzoneclouddaikin import AirzoneRuntimeData
     from custom_components.airzoneclouddaikin.helpers import (
         request_ambiguous_control_readback,
     )
@@ -923,8 +923,10 @@ async def test_command_readback_freshness(demands, advance, devices, expected_re
         sleep=sleep,
     )
     coordinator = Mock()
-    bucket = {"coordinator": coordinator, "sync_manager": owner}
-    hass = Mock(data={DOMAIN: {"entry": bucket}}, is_stopping=False)
+    runtime = AirzoneRuntimeData(api=None, coordinator=coordinator, sync_manager=owner)
+    bucket = runtime.state
+    hass = Mock(is_stopping=False)
+    hass.config_entries.async_get_entry.return_value = Mock(runtime_data=runtime)
     try:
         owner.request_recovery("a")
         first_task = owner._quiet_tasks["a"]

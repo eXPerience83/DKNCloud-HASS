@@ -27,6 +27,7 @@ from custom_components.airzoneclouddaikin.const import (
     CONF_SLEEP_CLEANUP_ENABLED,
     DOMAIN,
 )
+from tests.runtime_fixtures import install_runtime, runtime_for
 
 
 class LoginAirzoneAPI:
@@ -631,16 +632,18 @@ def test_options_flow_recomputes_heat_cool_when_cached_none(
     """Options flow should recompute HEAT_COOL support when cache is unknown."""
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
-    hass.data[DOMAIN] = {
-        entry.entry_id: {
+    install_runtime(
+        hass,
+        entry.entry_id,
+        {
             "heat_cool_supported": None,
             "coordinator": type(
                 "Coordinator",
                 (),
                 {"data": {"dev1": {"modes": "0011"}, "dev2": {"modes": "1111"}}},
             )(),
-        }
-    }
+        },
+    )
 
     flow = AirzoneOptionsFlow(entry)
     flow.hass = hass
@@ -648,7 +651,7 @@ def test_options_flow_recomputes_heat_cool_when_cached_none(
     result = flow._any_device_supports_heat_cool()
 
     assert result is True
-    assert hass.data[DOMAIN][entry.entry_id]["heat_cool_supported"] is True
+    assert runtime_for(hass, entry.entry_id).heat_cool_supported is True
 
 
 async def test_options_flow_defaults_sleep_cleanup_when_missing(

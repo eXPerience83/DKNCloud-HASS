@@ -7,11 +7,11 @@ import pytest
 
 from custom_components.airzoneclouddaikin.const import (
     CONF_SLEEP_CLEANUP_ENABLED,
-    DOMAIN,
 )
 from custom_components.airzoneclouddaikin.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from tests.runtime_fixtures import install_runtime
 
 
 @pytest.mark.parametrize(
@@ -34,10 +34,14 @@ async def test_diagnostics_export_only_allowed_health(hass, payload):
         "pusher_connected": True,
         "devices": {"device_1": {"last_event_age": 2}},
     }
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-        "coordinator": coordinator,
-        "sync_manager": manager,
-    }
+    entry.runtime_data = install_runtime(
+        hass,
+        entry.entry_id,
+        {
+            "coordinator": coordinator,
+            "sync_manager": manager,
+        },
+    )
     result = await async_get_config_entry_diagnostics(hass, entry)
     assert "private-synthetic" not in str(result)
     assert result["coordinator"] == {"devices_count": 1, "last_update_success": True}
@@ -55,17 +59,21 @@ async def test_sleep_diagnostics_aggregate_without_leaking_device_ids(hass):
     entry = SimpleNamespace(
         entry_id="synthetic", version=3, options={CONF_SLEEP_CLEANUP_ENABLED: False}
     )
-    hass.data.setdefault(DOMAIN, {})["synthetic"] = {
-        "coordinator": SimpleNamespace(
-            data={
-                "sensitive-device-id": {"sleep_overdue": True},
-                "other-device": {"sleep_overdue": False},
-            },
-            last_update_success=True,
-        ),
-        "sleep_overdue_sessions": 3,
-        "sleep_last_overdue_utc": "2026-11-12T19:31:00+00:00",
-    }
+    entry.runtime_data = install_runtime(
+        hass,
+        "synthetic",
+        {
+            "coordinator": SimpleNamespace(
+                data={
+                    "sensitive-device-id": {"sleep_overdue": True},
+                    "other-device": {"sleep_overdue": False},
+                },
+                last_update_success=True,
+            ),
+            "sleep_overdue_sessions": 3,
+            "sleep_last_overdue_utc": "2026-11-12T19:31:00+00:00",
+        },
+    )
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     assert diagnostics["sleep"] == {
         "automatic_cleanup_enabled": False,

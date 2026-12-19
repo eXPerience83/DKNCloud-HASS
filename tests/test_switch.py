@@ -13,8 +13,8 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceNotFound
 from homeassistant.helpers.service import entity_service_call
 
-from custom_components.airzoneclouddaikin.const import DOMAIN
 from custom_components.airzoneclouddaikin.switch import AirzonePowerSwitch
+from tests.runtime_fixtures import install_runtime, runtime_for
 
 
 def _make_switch(
@@ -27,10 +27,12 @@ def _make_switch(
     """Instantiate an AirzonePowerSwitch with a fake coordinator attached."""
     entry_id = "entry"
     device_id = device_snapshot.get("id", "device")
-    hass.data.setdefault(DOMAIN, {}).setdefault(entry_id, {})["optimistic"] = {}
+    (runtime_for(hass, entry_id) or install_runtime(hass, entry_id, {})).state[
+        "optimistic"
+    ] = {}
 
     coordinator = dummy_coordinator_factory({device_id: device_snapshot})
-    hass.data[DOMAIN][entry_id]["coordinator"] = coordinator
+    runtime_for(hass, entry_id).coordinator = coordinator
     entity = AirzonePowerSwitch(coordinator, entry_id, device_id)
     entity.hass = hass
     entity.async_set_context(None)
@@ -385,7 +387,7 @@ async def test_ambiguous_switch_fallback_p1_requests_recovery_without_overlay(
 
     entity.coordinator.api.send_event.side_effect = ambiguous
     manager = Mock()
-    hass.data[DOMAIN]["entry"]["sync_manager"] = manager
+    runtime_for(hass, "entry").sync_manager = manager
 
     with pytest.raises(failure):
         await getattr(entity, method)()
@@ -419,7 +421,7 @@ async def test_known_unsent_switch_fallback_p1_does_not_request_recovery(
         hass.loop.time() + 60
     )
     manager = Mock()
-    hass.data[DOMAIN]["entry"]["sync_manager"] = manager
+    runtime_for(hass, "entry").sync_manager = manager
 
     with pytest.raises(CommandNotSentCooldown):
         await entity._fallback_turn_off()
@@ -448,7 +450,7 @@ async def test_fallback_reports_ambiguous_failure(
 
     entity.coordinator.api = DummyAPI()
     manager = Mock()
-    hass.data[DOMAIN]["entry"]["sync_manager"] = manager
+    runtime_for(hass, "entry").sync_manager = manager
 
     with pytest.raises(TimeoutError, match="P1 failed"):
         await entity.async_turn_on()
