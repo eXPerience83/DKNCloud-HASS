@@ -178,3 +178,130 @@ async def test_remove_waits_for_live_store_write(hass, monkeypatch):
         if remove is not None:
             await asyncio.wait_for(remove, 2)
     assert await sleep_estimate._store(hass, "entry").async_load() is None
+
+
+@pytest.mark.parametrize("retirement", ["deferred", "in_flight", "cancel_drain"])
+async def test_failed_setup_drains_sleep_before_reload(
+    hass, monkeypatch, dkn_config_entry_factory, sample_device, retirement
+):
+    """Pruning at load can write before setup fails and the next owner loads."""
+    from homeassistant.exceptions import ConfigEntryNotReady
+    from homeassistant.setup import async_setup_component
+
+    from tests.conftest import FakeAirzoneAPI
+
+    assert await async_setup_component(hass, integration.DOMAIN, {})
+    entry = dkn_config_entry_factory()
+    entry.add_to_hass(hass)
+    now = integration.dt_util.utcnow()
+    key = sleep_estimate._key("dev1")
+    valid = {"start": now.isoformat(), "minutes": 30}
+    await sleep_estimate._store(hass, entry.entry_id).async_save(
+        {
+            key: valid,
+            sleep_estimate._key("expired"): {
+                "start": (now - timedelta(hours=1)).isoformat(),
+                "minutes": 5,
+            },
+        }
+    )
+    api = FakeAirzoneAPI(
+        installations=[{"installation_id": "site"}],
+        devices_by_installation={
+            "site": [{**sample_device, "scenary": "sleep", "sleep_time": 30}]
+        },
+    )
+    monkeypatch.setattr(integration, "AirzoneAPI", Mock(return_value=api))
+    monkeypatch.setattr(integration, "build_verified_adapter", Mock(return_value=None))
+
+    write_started, release_write, drain_started = (asyncio.Event() for _ in range(3))
+    old_store = delayed_write = None
+    original_refresh = integration.AirzoneCoordinator.async_config_entry_first_refresh
+
+    async def refresh(coordinator):
+        nonlocal old_store, delayed_write
+        if old_store is not None:
+            await original_refresh(coordinator)
+            return
+        old_store = entry.runtime_data.sleep_estimates._store
+        assert old_store._delay_handle is not None
+        if retirement != "deferred":
+            write = old_store._io.async_write
+
+            async def block_write(*args):
+                write_started.set()
+                await release_write.wait()
+                await write(*args)
+
+            monkeypatch.setattr(old_store._io, "async_write", block_write)
+            # Dispatch the timer callback without waiting for wall-clock time.
+            delayed_write = asyncio.create_task(
+                old_store._async_callback_delayed_write()
+            )
+            await write_started.wait()
+        raise ConfigEntryNotReady("synthetic first refresh failure")
+
+    store_type = type(sleep_estimate._store(hass, entry.entry_id))
+    original_save = store_type.async_save
+
+    async def save(store, data):
+        if store is old_store:
+            drain_started.set()
+        await original_save(store, data)
+
+    monkeypatch.setattr(
+        integration.AirzoneCoordinator, "async_config_entry_first_refresh", refresh
+    )
+    monkeypatch.setattr(store_type, "async_save", save)
+    setup = asyncio.create_task(hass.config_entries.async_setup(entry.entry_id))
+    reload = None
+    try:
+        async with asyncio.timeout(5):
+            await drain_started.wait()
+            if retirement == "cancel_drain":
+                setup.cancel()
+                await asyncio.sleep(0)
+            if retirement != "deferred":
+                assert entry.setup_lock.locked()
+                assert entry.runtime_data.closing
+                reload = asyncio.create_task(
+                    hass.config_entries.async_reload(entry.entry_id)
+                )
+                await asyncio.sleep(0)
+                assert not reload.done()
+            release_write.set()
+            assert not await setup
+            if reload is None:
+                reload = asyncio.create_task(
+                    hass.config_entries.async_reload(entry.entry_id)
+                )
+            assert await reload
+            assert entry.runtime_data.sleep_estimates._store is not old_store
+            assert await sleep_estimate._store(hass, entry.entry_id).async_load() == {
+                key: valid
+            }
+            assert (
+                entry.runtime_data.coordinator.data["dev1"]["sleep_estimated_end"]
+                == (now + timedelta(minutes=30)).isoformat()
+            )
+            assert not entry.runtime_data.state["sleep_tracking"]["dev1"].start_known
+
+            successor = entry.runtime_data.sleep_estimates
+            successor.remember("dev1", now, 45)
+            await successor.async_flush()
+            if delayed_write is not None:
+                await delayed_write
+            assert old_store._delay_handle is None
+            assert old_store._unsub_final_write_listener is None
+            assert old_store._data is None
+            assert await sleep_estimate._store(hass, entry.entry_id).async_load() == {
+                key: {"start": now.isoformat(), "minutes": 45}
+            }
+    finally:
+        release_write.set()
+        await asyncio.gather(
+            *(task for task in (setup, reload, delayed_write) if task is not None),
+            return_exceptions=True,
+        )
+        if entry.state is integration.ConfigEntryState.LOADED:
+            await hass.config_entries.async_unload(entry.entry_id)

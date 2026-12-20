@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -144,11 +145,23 @@ class SleepEstimateStore:
 
     async def async_flush(self) -> None:
         """Drain the pending Store write before a normal entry reload."""
-        if self._dirty and not self._removed:
-            try:
-                await self._store.async_save(dict(self._records))
-            except HomeAssistantError, OSError:
-                _LOGGER.warning("Unable to save local Sleep estimates")
+        if not self._dirty or self._removed:
+            return
+
+        save = asyncio.create_task(self._async_save_estimates())
+        try:
+            await asyncio.shield(save)
+        except asyncio.CancelledError:
+            # Keep HA's setup lock until the save has drained the previous
+            # write. Cancelling Store's await cannot stop executor I/O.
+            await asyncio.shield(save)
+            raise
+
+    async def _async_save_estimates(self) -> None:
+        try:
+            await self._store.async_save(dict(self._records))
+        except HomeAssistantError, OSError:
+            _LOGGER.warning("Unable to save local Sleep estimates")
 
     async def async_remove(self) -> None:
         """Fence late updates and remove through the owner of pending writes."""
