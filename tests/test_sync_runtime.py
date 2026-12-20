@@ -22,7 +22,7 @@ from tests.runtime_fixtures import runtime_for
 
 def _mark_synthetic_sleep_off(bucket, dev_id="dev1") -> None:
     """Mark current Sleep ON/OFF evidence for narrowly scoped lock tests."""
-    tracking = bucket["sleep_tracking"][dev_id]
+    tracking = bucket.sleep_tracking[dev_id]
     tracking.last_scenary = "sleep"
     tracking.sleep_started_at_utc = integration.dt_util.utcnow() - timedelta(minutes=6)
     tracking.expected_minutes = 5
@@ -112,8 +112,12 @@ async def test_verified_connector_runtime_and_silent_local_clock(
     )
     assert await hass.config_entries.async_setup(entry.entry_id)
     await asyncio.wait_for(subscribed.wait(), 5)
-    coordinator = entry.runtime_data.coordinator
-    manager = runtime_for(hass, entry.entry_id).sync_manager
+    runtime = entry.runtime_data
+    coordinator = runtime.coordinator
+    manager = runtime.sync_manager
+    assert manager._uncertain_power is runtime.uncertain_power
+    assert manager._installations == runtime.device_installation_map
+    assert manager._installations is not runtime.device_installation_map
     assert coordinator.update_interval is None
     assert coordinator.data["dev1"]["power"] == "0"
     registry = er.async_get(hass)
@@ -263,7 +267,7 @@ async def test_explicit_refresh_one_applied_off_get_authorizes_cleanup(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     recovery = Mock()
     monkeypatch.setattr(manager, "request_recovery", recovery)
@@ -271,7 +275,7 @@ async def test_explicit_refresh_one_applied_off_get_authorizes_cleanup(
     try:
         # The observed ON must belong to the same Sleep session.
         await manager.event("dev1", {"scenary": "sleep", "power": "1"}, generation)
-        tracking = bucket["sleep_tracking"]["dev1"]
+        tracking = bucket.sleep_tracking["dev1"]
         _mark_synthetic_sleep_off(bucket)
         tracking.expected_minutes = int(off["sleep_time"])
         tracking.sleep_started_at_utc -= timedelta(hours=2)
@@ -324,7 +328,7 @@ async def test_inflight_get_discarded_power_cannot_confirm_pushed_off(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     recovery = Mock()
     monkeypatch.setattr(manager, "request_recovery", recovery)
@@ -332,7 +336,7 @@ async def test_inflight_get_discarded_power_cannot_confirm_pushed_off(
     refresh = None
     try:
         await manager.event("dev1", {"scenary": "sleep", "power": "1"}, generation)
-        tracking = bucket["sleep_tracking"]["dev1"]
+        tracking = bucket.sleep_tracking["dev1"]
         _mark_synthetic_sleep_off(bucket)
         tracking.expected_minutes = int(old_get["sleep_time"])
         tracking.off_observed = False
@@ -444,7 +448,7 @@ async def test_sleep_cleanup_is_joined_and_cannot_reenter_on_close(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     coordinator = entry.runtime_data.coordinator
     recovery = Mock()
     monkeypatch.setattr(
@@ -476,7 +480,7 @@ async def test_sleep_cleanup_is_joined_and_cannot_reenter_on_close(
         await hass.async_block_till_done()
         api.async_set_scenary.assert_not_awaited()
         if stop == "race_new_sleep":
-            assert not bucket["sleep_tracking"]["dev1"].force_exit_requested
+            assert not bucket.sleep_tracking["dev1"].force_exit_requested
             release.set()
             _mark_synthetic_sleep_off(bucket)
             coordinator.async_update_listeners()
@@ -490,10 +494,10 @@ async def test_sleep_cleanup_is_joined_and_cannot_reenter_on_close(
         return
     coordinator.async_update_listeners()
     await asyncio.wait_for(entered.wait(), 5)
-    task = bucket["sleep_expiry_task"]
+    task = bucket.sleep_expiry_task
     if stop is None:
         await task
-        assert bucket["sleep_exit_pending"]["dev1"] == "accepted"
+        assert bucket.sleep_exit_pending["dev1"] == "accepted"
         recovery.assert_called_once_with("dev1", require_fresh=True)
         coordinator.async_update_listeners()
         await hass.async_block_till_done()
@@ -530,11 +534,11 @@ async def test_sleep_pending_requires_explicit_remote_scene_to_clear(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     device_id = "dev1"
     generation = manager.state.generation
-    pending = bucket.setdefault("sleep_exit_pending", {})
+    pending = bucket.sleep_exit_pending
     pending[device_id] = "unverified"
 
     # An unchanged, cached Home scene in a power-only event is not an ACK.
@@ -577,7 +581,7 @@ async def test_sleep_started_off_closes_after_activation_minute(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     generation = manager.state.generation
 
@@ -600,7 +604,7 @@ async def test_sleep_started_off_closes_after_activation_minute(
     manager._clock = manager._pool._clock = manager._budget._clock = lambda: budget_now
     manager._budget._sleep = elapse
     await manager._read("fake")
-    assert bucket["sleep_tracking"]["dev1"].end is None
+    assert bucket.sleep_tracking["dev1"].end is None
     registry = er.async_get(hass)
     remaining = registry.async_get_entity_id(
         "sensor", DOMAIN, "dev1_sleep_remaining_estimated"
@@ -623,7 +627,7 @@ async def test_sleep_started_off_closes_after_activation_minute(
         {"entity_id": climate_id, "preset_mode": "sleep"},
         blocking=True,
     )
-    track = bucket["sleep_tracking"]["dev1"]
+    track = bucket.sleep_tracking["dev1"]
     manager.maintenance()
     assert track.start_known and track.expected_minutes == 40
     integration._derive_state(
@@ -658,7 +662,7 @@ async def test_sleep_started_off_closes_after_activation_minute(
                     await asyncio.sleep(0)
             now += timedelta(seconds=1)
             manager.maintenance()
-            assert "sleep_expiry_task" not in bucket
+            assert bucket.sleep_expiry_task is None
         await asyncio.wait_for(task, 2)
         await manager.event("dev1", {"power": "1"}, generation)
         assert track.sleep_started_at_utc == start
@@ -667,7 +671,7 @@ async def test_sleep_started_off_closes_after_activation_minute(
         api.async_set_scenary.assert_not_awaited()
         await manager.event("dev1", {"power": "0"}, generation)
         # Observe the automatic write before the real readback can wait on the budget.
-        await asyncio.wait_for(bucket["sleep_expiry_task"], 2)
+        await asyncio.wait_for(bucket.sleep_expiry_task, 2)
         api.async_set_scenary.assert_awaited_once()
         assert api.send_event.await_count == 1
         assert await hass.config_entries.async_unload(entry.entry_id)
@@ -678,13 +682,13 @@ async def test_sleep_started_off_closes_after_activation_minute(
     api.async_set_scenary.assert_awaited_once_with(
         "dev1", "occupied", retry=False, on_start=ANY, on_in_flight=ANY
     )
-    assert bucket["sleep_exit_pending"]["dev1"] == "accepted"
+    assert bucket.sleep_exit_pending["dev1"] == "accepted"
     await manager.event("dev1", {"scenary": "sleep", "power": "0"}, generation)
     await manager.event("dev1", {"scenary": "occupied"}, generation)
-    assert bucket["sleep_exit_pending"]["dev1"] == "accepted"
+    assert bucket.sleep_exit_pending["dev1"] == "accepted"
     off["scenary"] = "occupied"
     await manager.refresh()
-    assert "dev1" not in bucket["sleep_exit_pending"]
+    assert "dev1" not in bucket.sleep_exit_pending
     api.async_set_scenary.assert_awaited_once()
     api.send_event.assert_not_called()
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -706,11 +710,11 @@ async def test_rejected_scene_power_cannot_auto_cleanup_new_sleep(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     generation = manager.state.generation
     optimistic_set(hass, entry.entry_id, "dev1", "scenary", "sleep")
-    tracking = bucket["sleep_tracking"]["dev1"]
+    tracking = bucket.sleep_tracking["dev1"]
 
     for power in ("1", "0", "0"):
         await manager.event("dev1", {"scenary": "occupied", "power": power}, generation)
@@ -721,7 +725,7 @@ async def test_rejected_scene_power_cannot_auto_cleanup_new_sleep(
     # The delayed Sleep scene-only acknowledgement does not reuse old OFF.
     await manager.event("dev1", {"scenary": "sleep"}, generation)
     await hass.async_block_till_done()
-    assert not bucket["sleep_tracking"]["dev1"].off_observed
+    assert not bucket.sleep_tracking["dev1"].off_observed
     api.async_set_scenary.assert_not_awaited()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -745,16 +749,16 @@ async def test_disabled_automatic_cleanup_keeps_raw_sleep_after_confirmed_off(
     entry = dkn_config_entry_factory(options={CONF_SLEEP_CLEANUP_ENABLED: False})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     generation = manager.state.generation
     await manager.event("dev1", {"scenary": "sleep", "power": "0"}, generation)
     _mark_synthetic_sleep_off(bucket)
     entry.runtime_data.coordinator.async_update_listeners()
     await hass.async_block_till_done()
-    assert bucket["sleep_tracking"]["dev1"].off_observed is True
+    assert bucket.sleep_tracking["dev1"].off_observed is True
     assert entry.runtime_data.coordinator.data["dev1"]["scenary"] == "sleep"
-    assert not bucket.get("sleep_expiry_task")
+    assert not bucket.sleep_expiry_task
     api.async_set_scenary.assert_not_awaited()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -777,7 +781,7 @@ async def test_stale_power_snapshot_cannot_trigger_sleep_cleanup(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     recovery = Mock()
     monkeypatch.setattr(
         runtime_for(hass, entry.entry_id).sync_manager, "request_recovery", recovery
@@ -793,7 +797,7 @@ async def test_stale_power_snapshot_cannot_trigger_sleep_cleanup(
             sleep_gets={"dev1": integration._sleep_get_context(bucket)},
             fresh_scenary_ids={"dev1"},
         )
-        tracking = bucket["sleep_tracking"]["dev1"]
+        tracking = bucket.sleep_tracking["dev1"]
         assert tracking.first_on_observation is not None
         assert tracking.off_observed is False
 
@@ -868,9 +872,9 @@ async def test_sleep_expiry_recheck_clears_before_lock_then_remains_eligible(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    tracking = bucket["sleep_tracking"]["dev1"]
+    tracking = bucket.sleep_tracking["dev1"]
     recovery = Mock()
     monkeypatch.setattr(
         runtime_for(hass, entry.entry_id).sync_manager, "request_recovery", recovery
@@ -887,7 +891,7 @@ async def test_sleep_expiry_recheck_clears_before_lock_then_remains_eligible(
         coordinator.async_update_listeners()
         await asyncio.sleep(0)
         await asyncio.sleep(0)
-        first_task = bucket["sleep_expiry_task"]
+        first_task = bucket.sleep_expiry_task
         assert not first_task.done()
         tracking.off_observed = False
     finally:
@@ -895,7 +899,7 @@ async def test_sleep_expiry_recheck_clears_before_lock_then_remains_eligible(
 
     await asyncio.wait_for(first_task, timeout=5)
     assert not tracking.force_exit_requested
-    assert "dev1" not in bucket.get("sleep_exit_pending", {})
+    assert "dev1" not in bucket.sleep_exit_pending
     api.async_set_scenary.assert_not_awaited()
     recovery.assert_not_called()
 
@@ -916,7 +920,7 @@ async def test_sleep_expiry_recheck_clears_before_lock_then_remains_eligible(
         "dev1", "occupied", retry=False, on_start=ANY, on_in_flight=ANY
     )
     assert tracking.force_exit_requested
-    assert bucket["sleep_exit_pending"]["dev1"] == "accepted"
+    assert bucket.sleep_exit_pending["dev1"] == "accepted"
     recovery.assert_called_once_with("dev1", require_fresh=True)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -1020,7 +1024,7 @@ async def test_unsent_sleep_cleanup_waits_for_cooldown_then_remains_eligible(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     coordinator = entry.runtime_data.coordinator
     recovery = Mock()
     monkeypatch.setattr(
@@ -1033,16 +1037,16 @@ async def test_unsent_sleep_cleanup_waits_for_cooldown_then_remains_eligible(
     _mark_synthetic_sleep_off(bucket)
     coordinator.async_update_listeners()
     await hass.async_block_till_done()
-    tracking = bucket["sleep_tracking"]["dev1"]
+    tracking = bucket.sleep_tracking["dev1"]
     assert not tracking.force_exit_requested
-    assert not bucket.get("sleep_exit_pending")
+    assert not bucket.sleep_exit_pending
     api._request.assert_not_awaited()
     recovery.assert_not_called()
-    first_task = bucket["sleep_expiry_task"]
+    first_task = bucket.sleep_expiry_task
     for _ in range(3):
         coordinator.async_update_listeners()
         await hass.async_block_till_done()
-    assert bucket["sleep_expiry_task"] is first_task
+    assert bucket.sleep_expiry_task is first_task
     if next_action == "stop":
         assert await hass.config_entries.async_unload(entry.entry_id)
         api._request.assert_not_awaited()
@@ -1059,7 +1063,7 @@ async def test_unsent_sleep_cleanup_waits_for_cooldown_then_remains_eligible(
         if next_action == "rearm":
             assert tracking.session_revision > previous
             assert not tracking.force_exit_requested
-            assert "dev1" not in bucket["sleep_exit_retry_after"]
+            assert "dev1" not in bucket.sleep_exit_retry_after
         coordinator.async_update_listeners()
         await hass.async_block_till_done()
         api._request.assert_not_awaited()
@@ -1068,12 +1072,12 @@ async def test_unsent_sleep_cleanup_waits_for_cooldown_then_remains_eligible(
             return
         _mark_synthetic_sleep_off(bucket)
     api._cooldown_until = 0
-    bucket["sleep_exit_retry_after"]["dev1"] = 0
+    bucket.sleep_exit_retry_after["dev1"] = 0
     coordinator.async_update_listeners()
     await hass.async_block_till_done()
     api._request.assert_awaited_once()
     assert tracking.force_exit_requested
-    assert bucket["sleep_exit_pending"]["dev1"] == "accepted"
+    assert bucket.sleep_exit_pending["dev1"] == "accepted"
     recovery.assert_called_once_with("dev1", require_fresh=True)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -1119,7 +1123,7 @@ async def test_sleep_get_dispatched_before_session_change_is_ineligible(
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     clock = 40.0
 
@@ -1129,7 +1133,7 @@ async def test_sleep_get_dispatched_before_session_change_is_ineligible(
 
     manager._clock = manager._pool._clock = manager._budget._clock = lambda: clock
     manager._budget._sleep = sleep
-    track = bucket["sleep_tracking"]["dev1"]
+    track = bucket.sleep_tracking["dev1"]
     generation = manager.state.generation
     try:
         await manager.event("dev1", {"scenary": "sleep", "power": "1"}, generation)
@@ -1144,7 +1148,7 @@ async def test_sleep_get_dispatched_before_session_change_is_ineligible(
         release_first.set()
         await asyncio.wait_for(worker, 2)
         assert track.off_observed is False
-        assert not bucket["sleep_tracking"]["dev1"].off_observed
+        assert not bucket.sleep_tracking["dev1"].off_observed
         assert calls == 2
 
         manager.request_recovery("dev1")
@@ -1200,7 +1204,7 @@ async def test_get_predating_sleep_exit_readback_cannot_clear_pending_scene(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     now = 40.0
 
@@ -1214,7 +1218,7 @@ async def test_get_predating_sleep_exit_readback_cannot_clear_pending_scene(
         manager.request_recovery("dev1")
         worker = manager._quiet_tasks["dev1"]
         await asyncio.wait_for(first_started.wait(), 2)
-        pending = bucket.setdefault("sleep_exit_pending", {})
+        pending = bucket.sleep_exit_pending
         pending["dev1"] = "unverified"
         manager.request_recovery("dev1", require_fresh=True)
         release_first.set()
@@ -1261,9 +1265,9 @@ async def test_startup_sleep_uses_applied_power(
     assert await hass.config_entries.async_setup(entry.entry_id)
     try:
         await hass.async_block_till_done()
-        bucket = runtime_for(hass, entry.entry_id).state
-        assert bucket["sleep_tracking"]["dev1"].activation_until is None
-        assert bucket["sleep_tracking"]["dev1"].end is None
+        bucket = runtime_for(hass, entry.entry_id)
+        assert bucket.sleep_tracking["dev1"].activation_until is None
+        assert bucket.sleep_tracking["dev1"].end is None
         if power == "external":
             manager = runtime_for(hass, entry.entry_id).sync_manager
             now = integration.dt_util.utcnow()
@@ -1271,11 +1275,11 @@ async def test_startup_sleep_uses_applied_power(
             await manager.event(
                 "dev1", {"scenary": "sleep", "power": "0"}, manager.state.generation
             )
-            assert bucket["sleep_tracking"]["dev1"].activation_until == now + timedelta(
+            assert bucket.sleep_tracking["dev1"].activation_until == now + timedelta(
                 seconds=60
             )
             await manager.event("dev1", {"power": "0"}, manager.state.generation)
-            assert bucket["sleep_tracking"]["dev1"].activation_until == now + timedelta(
+            assert bucket.sleep_tracking["dev1"].activation_until == now + timedelta(
                 seconds=60
             )
             # A new transport generation rediscovers the existing scene.
@@ -1284,8 +1288,8 @@ async def test_startup_sleep_uses_applied_power(
             await manager.event(
                 "dev1", {"scenary": "sleep", "power": "0"}, manager.state.generation
             )
-            assert bucket["sleep_tracking"]["dev1"].activation_until is None
-            await asyncio.wait_for(bucket["sleep_expiry_task"], 2)
+            assert bucket.sleep_tracking["dev1"].activation_until is None
+            await asyncio.wait_for(bucket.sleep_expiry_task, 2)
         assert api.async_set_scenary.await_count == int(power != "1")
         api.send_event.assert_not_called()
     finally:
@@ -1326,7 +1330,7 @@ async def test_sleep_scene_ordering(
     assert await hass.config_entries.async_setup(entry.entry_id)
     tasks = []
     try:
-        bucket = runtime_for(hass, entry.entry_id).state
+        bucket = runtime_for(hass, entry.entry_id)
         manager = runtime_for(hass, entry.entry_id).sync_manager
         budget_now = 0.0
 
@@ -1353,13 +1357,13 @@ async def test_sleep_scene_ordering(
                     asyncio.create_task(service("set_hvac_mode", hvac_mode="cool"))
                 )
                 async with asyncio.timeout(2):
-                    while not bucket.get("power_intents", {}).get("dev1"):
+                    while not bucket.power_intents.get("dev1"):
                         await asyncio.sleep(0)
                 tasks.append(
                     asyncio.create_task(service("set_preset_mode", preset_mode="away"))
                 )
                 async with asyncio.timeout(2):
-                    while not bucket.get("scene_preset_intents", {}).get("dev1"):
+                    while not bucket.scene_preset_intents.get("dev1"):
                         await asyncio.sleep(0)
             await asyncio.wait_for(asyncio.gather(*tasks), 2)
             api.async_set_scenary.assert_not_awaited()
@@ -1415,7 +1419,7 @@ async def sleep_session_runtime(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
     budget_now = 0.0
 
@@ -1466,7 +1470,7 @@ async def test_old_sleep_cleanup_cannot_consume_new_session(
             blocking=True,
         )
         await push(scenary="sleep", power="1")
-        tracking = bucket["sleep_tracking"]["dev1"]
+        tracking = bucket.sleep_tracking["dev1"]
         session_a = tracking.session_revision
         await push(power="0")
         await asyncio.wait_for(dispatched.wait(), 2)
@@ -1475,7 +1479,7 @@ async def test_old_sleep_cleanup_cannot_consume_new_session(
         assert tracking.session_revision != session_a
         reads = api.fetch_devices.await_count
         release.set()
-        await asyncio.wait_for(bucket["sleep_expiry_task"], 2)
+        await asyncio.wait_for(bucket.sleep_expiry_task, 2)
         if readback := manager.pending_recovery("dev1"):
             await asyncio.wait_for(readback, 2)
         assert api.fetch_devices.await_count == reads + 1
@@ -1490,7 +1494,7 @@ async def test_old_sleep_cleanup_cannot_consume_new_session(
         api.send_event.assert_not_awaited()
     finally:
         release.set()
-        if cleanup := bucket.get("sleep_expiry_task"):
+        if cleanup := bucket.sleep_expiry_task:
             await asyncio.wait_for(cleanup, 2)
 
 
@@ -1523,7 +1527,7 @@ async def test_old_get_on_cannot_start_new_sleep_diagnostic(
         # Scene-only patches leave the older GET's power field applicable.
         await push(scenary="vacant")
         await push(scenary="sleep")
-        tracking = bucket["sleep_tracking"]["dev1"]
+        tracking = bucket.sleep_tracking["dev1"]
         release.set()
         await asyncio.wait_for(old_read, 2)
         assert runtime_for(hass, "dkn-entry").coordinator.data["dev1"]["power"] == "1"
@@ -1579,9 +1583,9 @@ async def test_applied_get_resolves_only_received_uncertain_fields(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     manager = runtime_for(hass, entry.entry_id).sync_manager
-    markers = bucket["uncertain_fields"] = {
+    markers = bucket.uncertain_fields = {
         ("dev1", "mode"): object(),
         ("dev1", "sleep_time"): object(),
     }
@@ -1643,7 +1647,7 @@ async def test_sleep_estimate_after_entry_reload(
         "dev1", {"scenary": "sleep", "power": "1"}, manager.state.generation
     )
     end = now + timedelta(minutes=5)
-    assert bucket["sleep_tracking"]["dev1"].end == end
+    assert bucket.sleep_tracking["dev1"].end == end
     assert (
         runtime_for(hass, entry.entry_id).coordinator.data["dev1"][
             "sleep_estimated_end"
@@ -1662,9 +1666,9 @@ async def test_sleep_estimate_after_entry_reload(
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
-    new_bucket = runtime_for(hass, entry.entry_id).state
+    new_bucket = runtime_for(hass, entry.entry_id)
     assert new_bucket is not bucket
-    tracking = new_bucket["sleep_tracking"]["dev1"]
+    tracking = new_bucket.sleep_tracking["dev1"]
     data = runtime_for(hass, entry.entry_id).coordinator.data["dev1"]
     assert not tracking.start_known
     assert not tracking.off_observed
@@ -1685,7 +1689,7 @@ async def test_sleep_estimate_after_entry_reload(
     remote.update(scenary="sleep", sleep_time=5)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    new_bucket = runtime_for(hass, entry.entry_id).state
+    new_bucket = runtime_for(hass, entry.entry_id)
     data = runtime_for(hass, entry.entry_id).coordinator.data["dev1"]
     assert data["sleep_estimated_end"] == (end.isoformat() if restore else None)
     if restore:

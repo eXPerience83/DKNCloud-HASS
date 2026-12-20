@@ -924,7 +924,6 @@ async def test_command_readback_freshness(demands, advance, devices, expected_re
     )
     coordinator = Mock()
     runtime = AirzoneRuntimeData(api=None, coordinator=coordinator, sync_manager=owner)
-    bucket = runtime.state
     hass = Mock(is_stopping=False)
     hass.config_entries.async_get_entry.return_value = Mock(runtime_data=runtime)
     try:
@@ -938,7 +937,11 @@ async def test_command_readback_freshness(demands, advance, devices, expected_re
                 owner.request_recovery(device)
             else:
                 request_ambiguous_control_readback(
-                    hass, coordinator, entry_id="entry", device_id=device, bucket=bucket
+                    hass,
+                    coordinator,
+                    entry_id="entry",
+                    device_id=device,
+                    runtime=runtime,
                 )
         assert owner._quiet_tasks["a"] is first_task
         await asyncio.wait_for(started.wait(), 2)

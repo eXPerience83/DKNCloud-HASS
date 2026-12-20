@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from math import ceil
-from typing import Any
+from typing import Any, TypedDict
 
 from aiohttp import ClientResponseError, ClientSession
 from homeassistant.components import persistent_notification
@@ -49,8 +49,9 @@ from .const import (
 )
 from .device_state import confirm_power_read
 from .helpers import (
+    OptimisticEntry,
     SleepExitStatus,
-    active_entry_bucket,
+    active_entry_runtime,
     async_auto_exit_sleep_if_needed,
     cancel_post_write_refresh,
     confirm_field_read,
@@ -197,11 +198,20 @@ class AirzoneCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     ``data`` is a mapping of device IDs (Airzone or MAC) to device dicts as
     returned by the API, refreshed on the coordinator interval. The coordinator
     owns the ``AirzoneAPI`` instance used across platforms. Home Assistant
-    handles reauthentication on HTTP 401. Per-entry buckets hold auxiliary
-    state such as notification timers.
+    handles reauthentication on HTTP 401. The entry runtime holds state
+    such as notification timers.
     """
 
     api: AirzoneAPI
+
+
+class NotificationState(TypedDict, total=False):
+    """Connection transition and banner timer for one device."""
+
+    last: bool
+    since_offline: datetime | None
+    notified: bool
+    online_cancel: Callable[[], None] | None
 
 
 @dataclass(slots=True)
@@ -211,7 +221,6 @@ class AirzoneRuntimeData:
     api: AirzoneAPI
     coordinator: AirzoneCoordinator
 
-    state: dict[str, Any] = field(default_factory=dict)
     closing: bool = False
     sleep_estimates: SleepEstimateStore | None = None
     sync_manager: SyncManager | None = None
@@ -219,6 +228,37 @@ class AirzoneRuntimeData:
     heat_cool_supported: bool | None = None
     heat_cool_opt_in: bool = False
     notify_strings: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    last_devices_by_inst: dict[str, set[str]] = field(default_factory=dict)
+    device_installation_map: dict[str, str] = field(default_factory=dict)
+
+    last_data: dict[str, dict[str, Any]] | None = None
+    has_successful_snapshot: bool = False
+    last_update_had_install_errors: bool = False
+    failed_installations_last_update: set[str] = field(default_factory=set)
+
+    sync_maintenance_cancel: Callable[[], None] | None = None
+    pending_refresh: Callable[[], None] | None = None
+
+    optimistic: OptimisticEntry = field(default_factory=dict)
+    uncertain_power: dict[str, object] = field(default_factory=dict)
+    uncertain_scenes: dict[str, object] = field(default_factory=dict)
+    uncertain_fields: dict[tuple[str, str], object] = field(default_factory=dict)
+
+    device_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
+    power_intents: dict[str, int] = field(default_factory=dict)
+    scene_preset_intents: dict[str, int] = field(default_factory=dict)
+    scene_revisions: dict[str, int] = field(default_factory=dict)
+    scene_preset_last_write: dict[str, tuple[int, int]] = field(default_factory=dict)
+
+    sleep_tracking: dict[str, SleepTracking] = field(default_factory=dict)
+    sleep_exit_pending: dict[str, SleepExitStatus] = field(default_factory=dict)
+    sleep_exit_retry_after: dict[str, float] = field(default_factory=dict)
+    sleep_expiry_task: asyncio.Task[None] | None = None
+    sleep_overdue_sessions: int = 0
+    sleep_last_overdue_utc: str | None = None
+
+    notify_state: dict[str, NotificationState] = field(default_factory=dict)
 
 
 type AirzoneConfigEntry = ConfigEntry[AirzoneRuntimeData]
@@ -279,16 +319,13 @@ async def async_migrate_entry(
     return True
 
 
-def _sleep_get_context(bucket):
+def _sleep_get_context(runtime: AirzoneRuntimeData):
     return (
         dt_util.utcnow(),
-        {
-            device: sleep_scope(bucket, device)
-            for device in bucket.get("sleep_tracking", {})
-        },
-        bucket.get("sleep_exit_pending", {}).copy(),
-        bucket.get("uncertain_scenes", {}).copy(),
-        bucket.get("uncertain_fields", {}).copy(),
+        {device: sleep_scope(runtime, device) for device in runtime.sleep_tracking},
+        runtime.sleep_exit_pending.copy(),
+        runtime.uncertain_scenes.copy(),
+        runtime.uncertain_fields.copy(),
     )
 
 
@@ -312,14 +349,12 @@ async def _async_update_data(
     - On 401, raise ConfigEntryAuthFailed so Home Assistant handles reauth.
     """
     runtime = entry.runtime_data
-    domain_bucket = runtime.state
     coordinator = runtime.coordinator
 
     def check_owner() -> None:
         if (
             coordinator is not None
-            and active_entry_bucket(hass, entry.entry_id, coordinator)
-            is not domain_bucket
+            and active_entry_runtime(hass, entry.entry_id, coordinator) is not runtime
         ):
             raise asyncio.CancelledError
 
@@ -340,12 +375,8 @@ async def _async_update_data(
             if installation_id := _resolve_installation_id(relation):
                 installation_ids.append(installation_id)
 
-        last_devices_by_inst: dict[str, set[str]] = domain_bucket.setdefault(
-            "last_devices_by_inst", {}
-        )
-        device_installation_map: dict[str, str] = domain_bucket.setdefault(
-            "device_installation_map", {}
-        )
+        last_devices_by_inst: dict[str, set[str]] = runtime.last_devices_by_inst
+        device_installation_map: dict[str, str] = runtime.device_installation_map
 
         current_installations = set(installation_ids)
         stale_installations = [
@@ -359,9 +390,7 @@ async def _async_update_data(
                 if device_installation_map.get(stale_dev_id) == stale_inst:
                     device_installation_map.pop(stale_dev_id, None)
 
-        uncertain_power: dict[str, object] = domain_bucket.setdefault(
-            "uncertain_power", {}
-        )
+        uncertain_power: dict[str, object] = runtime.uncertain_power
 
         sleep_gets = {}
 
@@ -371,7 +400,7 @@ async def _async_update_data(
 
             def dispatched() -> None:
                 nonlocal markers, context
-                context = _sleep_get_context(domain_bucket)
+                context = _sleep_get_context(runtime)
                 markers = uncertain_power.copy()
 
             devices = await api.fetch_devices(installation, on_start=dispatched)
@@ -386,7 +415,9 @@ async def _async_update_data(
         ):
             raise ConfigEntryAuthFailed("Authentication required (401)")
 
-        last_data: dict[str, dict[str, Any]] = domain_bucket.get("last_data", {})
+        last_data: dict[str, dict[str, Any]] = (
+            runtime.last_data if runtime.last_data is not None else {}
+        )
         if not isinstance(last_data, dict):
             last_data = {}
 
@@ -465,9 +496,9 @@ async def _async_update_data(
         if auth_error:
             raise ConfigEntryAuthFailed("Authentication required (401)")
 
-        had_prior_snapshot = bool(domain_bucket.get("has_successful_snapshot", False))
+        had_prior_snapshot = bool(runtime.has_successful_snapshot)
         if had_non_auth_install_errors and not had_prior_snapshot:
-            domain_bucket["last_update_had_install_errors"] = True
+            runtime.last_update_had_install_errors = True
             raise UpdateFailed(
                 "Failed to update Airzone data: partial installation refresh"
             )
@@ -481,10 +512,10 @@ async def _async_update_data(
                         # mutate the previous result via a reused cached dict.
                         data.setdefault(dev_id, dict(dev))
 
-        domain_bucket["last_update_had_install_errors"] = had_non_auth_install_errors
-        domain_bucket["failed_installations_last_update"] = set(failed_installations)
-        domain_bucket["has_successful_snapshot"] = True
-        domain_bucket["last_data"] = dict(data)
+        runtime.last_update_had_install_errors = had_non_auth_install_errors
+        runtime.failed_installations_last_update = set(failed_installations)
+        runtime.has_successful_snapshot = True
+        runtime.last_data = dict(data)
         _derive_state(
             hass,
             entry,
@@ -530,8 +561,7 @@ def _derive_state(
 ):
     """Recompute local scene state for snapshots, push and maintenance ticks."""
     runtime = entry.runtime_data
-    bucket = runtime.state
-    sleep_tracking = bucket.setdefault("sleep_tracking", {})
+    sleep_tracking = runtime.sleep_tracking
     now = dt_util.utcnow()
     tracked_ids = set(sleep_tracking)
     active_ids = set(data)
@@ -542,8 +572,8 @@ def _derive_state(
         if estimates is not None:
             estimates.retain_devices(active_ids)
     for dev_id, dev in data.items():
-        failed_sites = bucket.get("failed_installations_last_update", ())
-        if bucket.get("device_installation_map", {}).get(dev_id) in failed_sites:
+        failed_sites = runtime.failed_installations_last_update
+        if runtime.device_installation_map.get(dev_id) in failed_sites:
             if (interrupted := sleep_tracking.get(dev_id)) is not None:
                 interrupted.start_known = False
                 interrupted.off_observed = False
@@ -551,13 +581,13 @@ def _derive_state(
         context = (sleep_gets or {}).get(dev_id)
         if context is not None and fresh_fields is not None:
             confirm_field_read(
-                bucket.get("uncertain_fields", {}),
+                runtime.uncertain_fields,
                 context[4],
                 dev_id,
                 dev,
                 fresh_fields.get(dev_id, set()),
             )
-        uncertain_scenes = bucket.get("uncertain_scenes", {})
+        uncertain_scenes = runtime.uncertain_scenes
         if (
             (marker := uncertain_scenes.get(dev_id)) is not None
             and context is not None
@@ -567,7 +597,7 @@ def _derive_state(
             and raw_scenary in {SCENARY_HOME, SCENARY_VACANT, SCENARY_SLEEP}
         ):
             uncertain_scenes.pop(dev_id, None)
-        pending = bucket.get("sleep_exit_pending", {})
+        pending = runtime.sleep_exit_pending
         pending_scene = pending.get(dev_id)
         confirmed_home = False
         if (
@@ -592,13 +622,13 @@ def _derive_state(
             # Partial Pusher events or cached installation snapshots may
             # retain an old Home scene: only a newly observed scene resolves
             # an ambiguous scene write.
-            bucket.get("sleep_exit_pending", {}).pop(dev_id, None)
+            runtime.sleep_exit_pending.pop(dev_id, None)
             confirmed_home = pending_scene is not None and raw_scenary == SCENARY_HOME
 
         tracking = sleep_tracking.setdefault(dev_id, SleepTracking())
-        current_scope = sleep_scope(bucket, dev_id)
+        current_scope = sleep_scope(runtime, dev_id)
         previous_scene = tracking.last_scenary
-        overlay = bucket.get("optimistic", {}).get(dev_id, {}).get("scenary")
+        overlay = runtime.optimistic.get(dev_id, {}).get("scenary")
         overlay_value = None
         if overlay is not None:
             expires = overlay.get("expires")
@@ -625,7 +655,7 @@ def _derive_state(
             and previous_scene in {SCENARY_HOME, SCENARY_VACANT}
             and raw_scenary == SCENARY_SLEEP
             and _backend_power_is_off(dev)
-            and sleep_off_power_is_certain(bucket, dev_id)
+            and sleep_off_power_is_certain(runtime, dev_id)
         ):
             tracking.activation_until = now + timedelta(seconds=60)
         sleep_time_minutes = _parse_sleep_time_minutes(dev)
@@ -725,7 +755,7 @@ def _derive_state(
                         # A local Sleep ACK can precede a separate scene report.
                         or (from_push and overlay_value == SCENARY_SLEEP)
                     )
-                    and sleep_off_power_is_certain(bucket, dev_id)
+                    and sleep_off_power_is_certain(runtime, dev_id)
                     and current_power_observation
                 ):
                     tracking.off_observed = True
@@ -735,11 +765,10 @@ def _derive_state(
             # or use it for activation, OFF evidence or the overdue diagnostic.
             valid_scene = (
                 active_sleep
-                and bucket.get("device_installation_map", {}).get(dev_id)
-                not in failed_sites
-                and dev_id not in bucket.get("sleep_exit_pending", {})
-                and dev_id not in bucket.get("uncertain_scenes", {})
-                and (dev_id, "sleep_time") not in bucket.get("uncertain_fields", {})
+                and runtime.device_installation_map.get(dev_id) not in failed_sites
+                and dev_id not in runtime.sleep_exit_pending
+                and dev_id not in runtime.uncertain_scenes
+                and (dev_id, "sleep_time") not in runtime.uncertain_fields
                 and (
                     (
                         raw_scenary == SCENARY_SLEEP
@@ -787,10 +816,8 @@ def _derive_state(
         if dev["sleep_overdue"] and not tracking.overdue_recorded:
             # Record only one sanitized anomaly per session for later diagnostics.
             tracking.overdue_recorded = True
-            bucket["sleep_overdue_sessions"] = (
-                bucket.get("sleep_overdue_sessions", 0) + 1
-            )
-            bucket["sleep_last_overdue_utc"] = now.isoformat()
+            runtime.sleep_overdue_sessions += 1
+            runtime.sleep_last_overdue_utc = now.isoformat()
 
 
 async def _async_prepare_notify_strings(
@@ -1008,7 +1035,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
     runtime = AirzoneRuntimeData(
         api=api, coordinator=coordinator, scan_interval=scan_interval
     )
-    bucket = runtime.state
     entry.runtime_data = runtime
     try:
         return await _async_finish_setup(
@@ -1018,9 +1044,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> b
         runtime.closing = True
         try:
             api.suspend(auth=False)
-            cancel_post_write_refresh(bucket)
-            _cancel_online_timers(entry, bucket)
-            if task := bucket.get("sleep_expiry_task"):
+            cancel_post_write_refresh(runtime)
+            _cancel_online_timers(entry, runtime)
+            if task := runtime.sleep_expiry_task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             if runtime.sync_manager is not None:
@@ -1050,7 +1076,7 @@ async def _async_finish_setup(
     entry_active: Callable[[], bool],
     request_write_reauth: Callable[[], None],
 ) -> bool:
-    api, coordinator, bucket = runtime.api, runtime.coordinator, runtime.state
+    api, coordinator = runtime.api, runtime.coordinator
     opts = entry.options
     scan_interval = runtime.scan_interval
     estimates = SleepEstimateStore(hass, entry.entry_id)
@@ -1099,7 +1125,7 @@ async def _async_finish_setup(
                 runtime.sync_manager, "_auth_failed", False
             ):
                 return
-            if sleep_cleanup_candidate(bucket, dev_id, dev):
+            if sleep_cleanup_candidate(runtime, dev_id, dev):
                 await async_auto_exit_sleep_if_needed(
                     hass,
                     entry_id=entry.entry_id,
@@ -1114,7 +1140,7 @@ async def _async_finish_setup(
             return
         if not entry_active() or getattr(runtime.sync_manager, "_auth_failed", False):
             return
-        existing: asyncio.Task[None] | None = bucket.get("sleep_expiry_task")
+        existing: asyncio.Task[None] | None = runtime.sleep_expiry_task
         if existing is not None and not existing.done():
             return
         data = coordinator.data or {}
@@ -1122,30 +1148,26 @@ async def _async_finish_setup(
             return
         has_candidate = False
         for dev_id, dev in data.items():
-            if hass.loop.time() < bucket.get("sleep_exit_retry_after", {}).get(
-                dev_id, 0
-            ):
+            if hass.loop.time() < runtime.sleep_exit_retry_after.get(dev_id, 0):
                 continue
-            if sleep_cleanup_candidate(bucket, dev_id, dev):
+            if sleep_cleanup_candidate(runtime, dev_id, dev):
                 has_candidate = True
                 break
         if not has_candidate:
             return
-        bucket["sleep_expiry_task"] = hass.async_create_task(
-            _async_handle_sleep_expiry()
-        )
+        runtime.sleep_expiry_task = hass.async_create_task(_async_handle_sleep_expiry())
 
     def _cancel_sleep_expiry_task() -> None:
         if getattr(entry, "runtime_data", None) is not runtime:
             return
-        task: asyncio.Task[None] | None = bucket.get("sleep_expiry_task")
+        task: asyncio.Task[None] | None = runtime.sleep_expiry_task
         if task is not None and not task.done():
             task.cancel()
 
     unsub_sleep = coordinator.async_add_listener(_on_sleep_candidate)
 
     # ---------------- Connectivity notifications listener ----------------
-    notify_state: dict[str, dict[str, Any]] = bucket.setdefault("notify_state", {})
+    notify_state = runtime.notify_state
 
     def _on_coordinator_update() -> None:
         if not entry_active():
@@ -1291,11 +1313,9 @@ async def _async_finish_setup(
             return
 
         removed = set(notify_state) - set(data)
-        if bucket.get("last_update_had_install_errors"):
-            failed_installations = set(
-                bucket.get("failed_installations_last_update", set())
-            )
-            device_installation_map = bucket.get("device_installation_map", {})
+        if runtime.last_update_had_install_errors:
+            failed_installations = set(runtime.failed_installations_last_update)
+            device_installation_map = runtime.device_installation_map
             if failed_installations and isinstance(device_installation_map, dict):
                 removed = {
                     dev_id
@@ -1342,7 +1362,7 @@ async def _async_finish_setup(
                 fresh_fields=touched,
                 from_push=remote and context is None,
             )
-            bucket["last_data"] = data
+            runtime.last_data = data
             if remote:
                 confirmed = confirm_optimistic(
                     hass, entry.entry_id, data, manager.touched
@@ -1409,7 +1429,7 @@ async def _async_finish_setup(
                 if manager.state.generation != observed_generation:
                     observed_generation = manager.state.generation
                     estimates.clear()
-                    for tracking in bucket["sleep_tracking"].values():
+                    for tracking in runtime.sleep_tracking.values():
                         tracking.start_known = False
                         tracking.off_observed = False
                         tracking.activation_until = None
@@ -1420,7 +1440,7 @@ async def _async_finish_setup(
 
         manager = SyncManager(
             coordinator.data or {},
-            bucket["device_installation_map"],
+            runtime.device_installation_map,
             api.request_information,
             fetch_sync,
             publish_sync,
@@ -1430,8 +1450,8 @@ async def _async_finish_setup(
             discover=discover_sync,
             on_topology_change=topology_changed,
             on_mode_change=sync_mode_changed,
-            uncertain_power=bucket.setdefault("uncertain_power", {}),
-            get_context=lambda: _sleep_get_context(bucket),
+            uncertain_power=runtime.uncertain_power,
+            get_context=lambda: _sleep_get_context(runtime),
         )
         runtime.sync_manager = manager
 
@@ -1449,7 +1469,7 @@ async def _async_finish_setup(
             data = await manager.refresh()
             if not entry_active():
                 raise asyncio.CancelledError
-            return deepcopy(bucket.get("last_data") or data)
+            return deepcopy(runtime.last_data or data)
 
         coordinator.update_method = refresh_sync
 
@@ -1464,14 +1484,14 @@ async def _async_finish_setup(
             hass, maintain, timedelta(seconds=10)
         )
         entry.async_on_unload(cancel_maintenance)
-        bucket["sync_maintenance_cancel"] = cancel_maintenance
+        runtime.sync_maintenance_cancel = cancel_maintenance
 
         async def stop_sync(_event):
             api.suspend(auth=False)
             if getattr(entry, "runtime_data", None) is runtime:
                 runtime.closing = True
                 _cancel_sleep_expiry_task()
-                if task := bucket.get("sleep_expiry_task"):
+                if task := runtime.sleep_expiry_task:
                     await asyncio.gather(task, return_exceptions=True)
             cancel_maintenance()
             await manager.close()
@@ -1522,8 +1542,10 @@ def _clear_notification_fallback_if_idle(
         _NOTIFY_FMT_FALLBACK_LOGGED.clear()
 
 
-def _cancel_online_timers(entry: AirzoneConfigEntry, bucket: dict[str, Any]) -> None:
-    for state in bucket.get("notify_state", {}).values():
+def _cancel_online_timers(
+    entry: AirzoneConfigEntry, runtime: AirzoneRuntimeData
+) -> None:
+    for state in runtime.notify_state.values():
         cancel = state.get("online_cancel")
         if callable(cancel):
             try:
@@ -1538,7 +1560,6 @@ def _cancel_online_timers(entry: AirzoneConfigEntry, bucket: dict[str, Any]) -> 
 async def async_unload_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> bool:
     """Unload a config entry."""
     runtime = getattr(entry, "runtime_data", None)
-    bucket = runtime.state if runtime else {}
     manager = runtime.sync_manager if runtime else None
     try:
         unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
@@ -1561,23 +1582,25 @@ async def async_unload_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> 
         return unload_ok
     if unload_ok and runtime is not None:
         runtime.closing = True
-        cancel_post_write_refresh(bucket)
+        cancel_post_write_refresh(runtime)
         if api := runtime.api:
             api.suspend(auth=False)
-        if task := bucket.get("sleep_expiry_task"):
+        if task := runtime.sleep_expiry_task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
     if manager is not None:
         if not unload_ok:
             return False
-        if cancel := bucket.pop("sync_maintenance_cancel", None):
+        if runtime is not None and (cancel := runtime.sync_maintenance_cancel):
+            runtime.sync_maintenance_cancel = None
             cancel()
         await manager.close()
 
     if getattr(entry, "runtime_data", None) is not runtime:
         return unload_ok
-    notify_state = bucket.get("notify_state", {})
-    _cancel_online_timers(entry, bucket)
+    notify_state = runtime.notify_state if runtime is not None else {}
+    if runtime is not None:
+        _cancel_online_timers(entry, runtime)
     for dev_id in notify_state:
         if unload_ok and getattr(entry, "runtime_data", None) is runtime:
             offline_nid = f"{PN_KEY_PREFIX}{entry.entry_id}:{dev_id}"
@@ -1593,9 +1616,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: AirzoneConfigEntry) -> 
             await estimates.async_flush()
         if getattr(entry, "runtime_data", None) is not runtime:
             return unload_ok
-        bucket.pop("device_locks", None)
-        if uncertain_power := bucket.get("uncertain_power"):
-            uncertain_power.clear()
+        if runtime is not None:
+            runtime.device_locks = {}
+            runtime.uncertain_power.clear()
         notify_state.clear()
         _clear_notification_fallback_if_idle(hass, entry)
 

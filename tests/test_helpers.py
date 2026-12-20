@@ -39,7 +39,7 @@ def test_optimistic_overlay_expires_after_ttl(hass: HomeAssistant) -> None:
     result = optimistic_get(hass, "entry", "device", "temp", backend_value=17)
 
     assert result == 17
-    optimistic_bucket = runtime_for(hass, "entry").state.get("optimistic", {})
+    optimistic_bucket = runtime_for(hass, "entry").optimistic
     assert "device" not in optimistic_bucket
 
 
@@ -59,14 +59,14 @@ def test_optimistic_overlay_malformed_expiration(hass: HomeAssistant) -> None:
     install_runtime(hass, "entry", {})
     optimistic_set(hass, "entry", "device", "temp", 21, ttl=5)
 
-    optimistic_bucket = runtime_for(hass, "entry").state.setdefault("optimistic", {})
+    optimistic_bucket = runtime_for(hass, "entry").optimistic
     overlay = optimistic_bucket.setdefault("device", {}).setdefault("temp", {})
     overlay["expires"] = "bad"
 
     result = optimistic_get(hass, "entry", "device", "temp", backend_value=19)
 
     assert result == 19
-    optimistic_bucket = runtime_for(hass, "entry").state.get("optimistic", {})
+    optimistic_bucket = runtime_for(hass, "entry").optimistic
     assert "device" not in optimistic_bucket
 
 
@@ -86,20 +86,22 @@ def test_ambiguous_control_readback_only_uses_live_entry(
         "sync_manager": manager,
     }
     if entry_status != "removed":
-        install_runtime(hass, "retired", runtime)
+        runtime = install_runtime(hass, "retired", runtime)
+    else:
+        runtime = None
 
     helpers.request_ambiguous_control_readback(
         hass,
         coordinator,
         entry_id="retired",
         device_id="device",
-        bucket=runtime,
+        runtime=runtime,
     )
 
     if entry_status == "removed":
         assert runtime_for(hass, "retired") is None
     else:
-        assert runtime_for(hass, "retired").state is runtime
+        assert runtime_for(hass, "retired") is runtime
     if entry_status == "active":
         manager.request_recovery.assert_called_once_with("device", require_fresh=True)
     else:
@@ -238,9 +240,9 @@ async def test_auto_exit_sleep_skips_active_session(
     )
 
     assert api.calls == []
-    optimistic_bucket = runtime_for(hass, entry_id).state.get("optimistic", {})
+    optimistic_bucket = runtime_for(hass, entry_id).optimistic
     assert device_id not in optimistic_bucket
-    assert "pending_refresh" not in runtime_for(hass, entry_id).state
+    assert runtime_for(hass, entry_id).pending_refresh is None
     assert not scheduled
 
 
@@ -364,7 +366,7 @@ async def test_rearmed_sleep_ignores_cached_previous_session_off(hass):
         reason="expiry",
     )
     api.async_set_scenary.assert_not_awaited()
-    assert not runtime_for(hass, "entry").state.get("sleep_exit_pending")
+    assert not runtime_for(hass, "entry").sleep_exit_pending
 
 
 @pytest.mark.parametrize("manual", [False, True])
@@ -444,11 +446,8 @@ async def test_sleep_exit_serializes_pending_and_manual_scene(
         await exit_sleep()
         api.async_set_scenary.assert_awaited_once()
         assert api.async_set_scenary.await_args.args == ("device", "occupied")
-        assert (
-            runtime_for(hass, "entry").state["sleep_exit_pending"]["device"]
-            == "unverified"
-        )
-    if cancel := runtime_for(hass, "entry").state.get("pending_refresh"):
+        assert runtime_for(hass, "entry").sleep_exit_pending["device"] == "unverified"
+    if cancel := runtime_for(hass, "entry").pending_refresh:
         cancel()
 
 
@@ -460,7 +459,7 @@ async def test_new_observed_sleep_session_rearms_after_convergence(hass):
     install_runtime(hass, "entry", {"sleep_exit_pending": {"device": "unverified"}})
     entry = hass.config_entries.async_get_entry("entry")
     _derive_state(hass, entry, {"device": {"scenary": "sleep", "power": "0"}})
-    assert "device" in runtime_for(hass, "entry").state["sleep_exit_pending"]
+    assert "device" in runtime_for(hass, "entry").sleep_exit_pending
     _derive_state(
         hass,
         entry,
@@ -468,16 +467,16 @@ async def test_new_observed_sleep_session_rearms_after_convergence(hass):
         fresh_scenary_ids=set(),
     )
     # Retained Home (e.g. a partial power-only push) cannot unlock ambiguity.
-    assert "device" in runtime_for(hass, "entry").state["sleep_exit_pending"]
+    assert "device" in runtime_for(hass, "entry").sleep_exit_pending
     _derive_state(
         hass,
         entry,
         {"device": {"scenary": "occupied"}},
         fresh_scenary_ids={"device"},
     )
-    assert not runtime_for(hass, "entry").state["sleep_exit_pending"]
+    assert not runtime_for(hass, "entry").sleep_exit_pending
     _derive_state(hass, entry, {"device": {"scenary": "sleep"}})
-    tracking = runtime_for(hass, "entry").state["sleep_tracking"]["device"]
+    tracking = runtime_for(hass, "entry").sleep_tracking["device"]
     assert tracking.sleep_started_at_utc is not None
     assert not tracking.force_exit_requested
 
@@ -501,7 +500,7 @@ async def test_local_sleep_survives_retained_scene_on_maintenance_and_partial_pu
         fresh_power_ids={"device"},
     )
     optimistic_set(hass, "entry", "device", "scenary", "sleep")
-    tracking = runtime_for(hass, "entry").state["sleep_tracking"]["device"]
+    tracking = runtime_for(hass, "entry").sleep_tracking["device"]
     started = tracking.sleep_started_at_utc
     revision = tracking.session_revision
     assert started is not None
@@ -598,7 +597,7 @@ async def test_sleep_overdue_uses_known_start_or_observation_and_two_on_reports(
         fresh_scenary_ids={"device"},
         from_push=True,
     )
-    tracking = runtime_for(hass, "known").state["sleep_tracking"]["device"]
+    tracking = runtime_for(hass, "known").sleep_tracking["device"]
     assert tracking.start_known
     assert tracking.expected_minutes == 30
 
@@ -631,8 +630,8 @@ async def test_sleep_overdue_uses_known_start_or_observation_and_two_on_reports(
         from_push=True,
     )
     assert sleep["device"]["sleep_overdue"] is True
-    assert runtime_for(hass, "known").state["sleep_overdue_sessions"] == 1
-    assert "T" in runtime_for(hass, "known").state["sleep_last_overdue_utc"]
+    assert runtime_for(hass, "known").sleep_overdue_sessions == 1
+    assert "T" in runtime_for(hass, "known").sleep_last_overdue_utc
 
     freezer.tick(timedelta(seconds=61))
     _derive_state(hass, entry, sleep, fresh_power_ids=set(), fresh_scenary_ids=set())
@@ -657,7 +656,7 @@ async def test_sleep_overdue_uses_known_start_or_observation_and_two_on_reports(
         from_push=True,
     )
     assert sleep["device"]["sleep_overdue"] is True
-    assert runtime_for(hass, "known").state["sleep_overdue_sessions"] == 1
+    assert runtime_for(hass, "known").sleep_overdue_sessions == 1
 
     # A Sleep already active at HA startup has no reliable start timestamp.
     install_runtime(hass, "unknown", {"sync_manager": Mock()})
@@ -670,7 +669,7 @@ async def test_sleep_overdue_uses_known_start_or_observation_and_two_on_reports(
         fresh_scenary_ids={"device"},
         from_push=True,
     )
-    other = runtime_for(hass, "unknown").state["sleep_tracking"]["device"]
+    other = runtime_for(hass, "unknown").sleep_tracking["device"]
     assert not other.start_known
     assert sleep["device"]["sleep_overdue"] is False
     freezer.tick(timedelta(minutes=35, seconds=1))
@@ -721,7 +720,7 @@ async def test_sleep_overdue_does_not_survive_timer_edit_or_confirmed_off(
         fresh_duration_ids={"device"},
         from_push=True,
     )
-    tracking = runtime_for(hass, "entry").state["sleep_tracking"]["device"]
+    tracking = runtime_for(hass, "entry").sleep_tracking["device"]
     assert tracking.start_known is False
 
     freezer.tick(timedelta(minutes=60))
@@ -757,7 +756,7 @@ async def test_explicit_new_sleep_rearms_local_tracking(hass):
     helpers.optimistic_set(hass, "entry", "device", "scenary", "sleep")
     assert not tracking.force_exit_requested
     assert tracking.sleep_started_at_utc.year > 2020
-    assert not runtime_for(hass, "entry").state["sleep_exit_pending"]
+    assert not runtime_for(hass, "entry").sleep_exit_pending
 
 
 async def test_sleep_rejection_is_distinct_and_not_replayed(hass):
@@ -803,11 +802,9 @@ async def test_sleep_rejection_is_distinct_and_not_replayed(hass):
             coordinator=coordinator,
             reason="expiry",
         )
-    assert (
-        runtime_for(hass, "entry").state["sleep_exit_pending"]["device"] == "rejected"
-    )
+    assert runtime_for(hass, "entry").sleep_exit_pending["device"] == "rejected"
     api.async_set_scenary.assert_awaited_once()
-    if cancel := runtime_for(hass, "entry").state.get("pending_refresh"):
+    if cancel := runtime_for(hass, "entry").pending_refresh:
         cancel()
 
 
@@ -819,8 +816,7 @@ async def test_post_write_refresh_rechecks_entry_when_timer_fires(
     from unittest.mock import Mock
 
     coordinator = DummyCoordinator(DummyApi())
-    bucket = {"coordinator": coordinator}
-    install_runtime(hass, "entry", bucket)
+    bucket = install_runtime(hass, "entry", {"coordinator": coordinator})
     timer = Mock(return_value=Mock())
     monkeypatch.setattr(helpers, "async_call_later", timer)
     helpers.schedule_post_write_refresh(hass, coordinator, entry_id="entry")
@@ -835,7 +831,7 @@ async def test_post_write_refresh_rechecks_entry_when_timer_fires(
     await hass.async_block_till_done()
 
     assert coordinator.refreshes == (1 if replacement == "none" else 0)
-    assert bucket.get("pending_refresh") is None
+    assert bucket.pending_refresh is None
 
 
 def test_uncertain_field_keeps_other_overlays_and_known_unsent_marker(hass):
@@ -845,31 +841,31 @@ def test_uncertain_field_keeps_other_overlays_and_known_unsent_marker(hass):
     install_runtime(hass, "entry", {})
     optimistic_set(hass, "entry", "dev", "mode", "2")
     optimistic_set(hass, "entry", "dev", "sleep_time", 60)
-    bucket = runtime_for(hass, "entry").state
-    old_overlay = bucket["optimistic"]["dev"]["mode"]
+    bucket = runtime_for(hass, "entry")
+    old_overlay = bucket.optimistic["dev"]["mode"]
     helpers.mark_field_write_uncertain(
         hass, "entry", bucket, "dev", "mode", ConnectionTimeoutError("unsent")
     )
-    assert not bucket.get("uncertain_fields")
-    assert bucket["optimistic"]["dev"]["mode"] is old_overlay
+    assert not bucket.uncertain_fields
+    assert bucket.optimistic["dev"]["mode"] is old_overlay
     helpers.mark_field_write_uncertain(
         hass, "entry", bucket, "dev", "mode", TimeoutError("ambiguous")
     )
-    marker = bucket["uncertain_fields"]["dev", "mode"]
-    assert "mode" not in bucket["optimistic"]["dev"]
+    marker = bucket.uncertain_fields["dev", "mode"]
+    assert "mode" not in bucket.optimistic["dev"]
     assert optimistic_get(hass, "entry", "dev", "sleep_time", 30) == 60
     helpers.mark_field_write_uncertain(
         hass, "entry", bucket, "dev", "mode", ConnectionTimeoutError("unsent")
     )
-    assert bucket["uncertain_fields"]["dev", "mode"] is marker
+    assert bucket.uncertain_fields["dev", "mode"] is marker
     helpers.confirm_field_read(
-        bucket["uncertain_fields"],
+        bucket.uncertain_fields,
         {("dev", "mode"): marker},
         "other",
         {"mode": "1"},
         {"mode"},
     )
-    assert bucket["uncertain_fields"]["dev", "mode"] is marker
+    assert bucket.uncertain_fields["dev", "mode"] is marker
 
 
 @pytest.mark.parametrize("value", [None, "unknown", float("nan"), float("inf")])
@@ -892,7 +888,10 @@ def test_entries_with_same_device_id_keep_separate_overlays(hass):
 
     assert optimistic_get(hass, "first", "shared", "power", None) == "1"
     assert optimistic_get(hass, "second", "shared", "power", None) == "0"
-    assert first.state["optimistic"] is not second.state["optimistic"]
+    assert first.optimistic is not second.optimistic
+    assert first.device_installation_map is not second.device_installation_map
+    assert first.sleep_tracking is not second.sleep_tracking
+    assert first.notify_state is not second.notify_state
     assert acquire_device_lock(hass, "first", "shared") is not acquire_device_lock(
         hass, "second", "shared"
     )

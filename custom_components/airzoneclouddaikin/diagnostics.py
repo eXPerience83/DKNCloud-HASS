@@ -14,7 +14,6 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry (sanitized)."""
     runtime = getattr(entry, "runtime_data", None)
-    domain_data = runtime.state if runtime else {}
     coordinator = runtime.coordinator if runtime else None
 
     result = {
@@ -31,8 +30,12 @@ async def async_get_config_entry_diagnostics(
         "overdue_devices_now": sum(
             1 for device in device_data.values() if device.get("sleep_overdue") is True
         ),
-        "overdue_sessions_since_restart": domain_data.get("sleep_overdue_sessions", 0),
-        "last_overdue_utc": domain_data.get("sleep_last_overdue_utc"),
+        "overdue_sessions_since_restart": runtime.sleep_overdue_sessions
+        if runtime is not None
+        else 0,
+        "last_overdue_utc": runtime.sleep_last_overdue_utc
+        if runtime is not None
+        else None,
     }
     if coordinator is not None:
         result["coordinator"] = {
@@ -42,6 +45,6 @@ async def async_get_config_entry_diagnostics(
     if runtime and (manager := runtime.sync_manager):
         result["synchronization"] = manager.diagnostics()
         result["synchronization"]["overlays_pending"] = sum(
-            len(fields) for fields in domain_data.get("optimistic", {}).values()
+            len(fields) for fields in runtime.optimistic.values()
         )
     return result

@@ -8,7 +8,7 @@ an adaptive TTL derived from `_adaptive_ttl` (falls back to
 `optimistic_get` returns the overlay while it is still valid and cleans up
 expired entries; `optimistic_invalidate` removes overlays explicitly when the
 backend has caught up or a write failed. All helpers rely on `hass.loop.time()`
-for expiry and keep per-entry buckets keyed by config entry ID and device ID.
+for expiry and keep state scoped to each config entry and device.
 
 Other utilities: `clamp_number` enforces ranges/steps on numeric inputs,
 `acquire_device_lock` returns per-device locks to serialize writes, and
@@ -61,15 +61,10 @@ def entry_runtime(hass: HomeAssistant, entry_id: str) -> AirzoneRuntimeData | No
     return getattr(hass.config_entries.async_get_entry(entry_id), "runtime_data", None)
 
 
-def _entry_bucket(hass: HomeAssistant, entry_id: str) -> dict[str, Any]:
-    runtime = entry_runtime(hass, entry_id)
-    return runtime.state if runtime is not None else {}
-
-
-def active_entry_bucket(
+def active_entry_runtime(
     hass: HomeAssistant, entry_id: str, coordinator: DataUpdateCoordinator[Any]
-) -> dict[str, Any] | None:
-    """Return state only for the active coordinator."""
+) -> AirzoneRuntimeData | None:
+    """Return the runtime only for the active coordinator."""
     runtime = entry_runtime(hass, entry_id)
     if (
         runtime is not None
@@ -77,14 +72,8 @@ def active_entry_bucket(
         and not runtime.closing
         and not hass.is_stopping
     ):
-        return runtime.state
+        return runtime
     return None
-
-
-def _optimistic_bucket(hass: HomeAssistant, entry_id: str) -> OptimisticEntry:
-    bucket = _entry_bucket(hass, entry_id)
-    optimistic: OptimisticEntry = bucket.setdefault("optimistic", {})  # type: ignore[assignment]
-    return optimistic
 
 
 def _adaptive_ttl(hass: HomeAssistant, entry_id: str) -> float:
@@ -116,13 +105,12 @@ def optimistic_set(
     runtime = entry_runtime(hass, entry_id)
     if runtime is None:
         return
-    bucket = runtime.state
-    optimistic = bucket.setdefault("optimistic", {})
+    optimistic = runtime.optimistic
     if key == "scenary":
         if value == SCENARY_SLEEP:
-            bucket.get("sleep_exit_retry_after", {}).pop(device_id, None)
-            bucket.get("sleep_exit_pending", {}).pop(device_id, None)
-            if tracking := bucket.get("sleep_tracking", {}).get(device_id):
+            runtime.sleep_exit_retry_after.pop(device_id, None)
+            runtime.sleep_exit_pending.pop(device_id, None)
+            if tracking := runtime.sleep_tracking.get(device_id):
                 # A new explicit command starts a local observation, not a physical clock.
                 tracking.session_revision += 1
                 tracking.sleep_started_at_utc = dt_util.utcnow()
@@ -138,7 +126,7 @@ def optimistic_set(
                     "0",
                     "false",
                     "off",
-                } and sleep_off_power_is_certain(bucket, device_id)
+                } and sleep_off_power_is_certain(runtime, device_id)
                 tracking.activation_until = (
                     tracking.sleep_started_at_utc + timedelta(seconds=60)
                     if tracking.off_observed
@@ -177,11 +165,11 @@ def optimistic_set(
                     else:
                         estimates.discard(device_id)
         else:
-            if tracking := bucket.get("sleep_tracking", {}).get(device_id):
+            if tracking := runtime.sleep_tracking.get(device_id):
                 tracking.off_observed = False
             if estimates := runtime.sleep_estimates:
                 estimates.discard(device_id)
-        revisions = bucket.setdefault("scene_revisions", {})
+        revisions = runtime.scene_revisions
         revisions[device_id] = revisions.get(device_id, 0) + 1
     if key == "sleep_time" and (estimates := runtime.sleep_estimates):
         estimates.discard(device_id)
@@ -205,14 +193,14 @@ def optimistic_get(
 ) -> Any:
     """Return the overlay value if still valid, otherwise the backend value."""
 
-    bucket = (
-        active_entry_bucket(hass, entry_id, coordinator)
+    runtime = (
+        active_entry_runtime(hass, entry_id, coordinator)
         if coordinator is not None
-        else _entry_bucket(hass, entry_id)
+        else entry_runtime(hass, entry_id)
     )
-    if bucket is None:
+    if runtime is None:
         return backend_value
-    device_overlay = bucket.get("optimistic", {}).get(device_id)
+    device_overlay = runtime.optimistic.get(device_id)
     if not device_overlay:
         return backend_value
 
@@ -235,7 +223,10 @@ def optimistic_invalidate(
 ) -> None:
     """Remove an optimistic overlay entry if present."""
 
-    optimistic = _optimistic_bucket(hass, entry_id)
+    runtime = entry_runtime(hass, entry_id)
+    if runtime is None:
+        return
+    optimistic = runtime.optimistic
     device_overlay = optimistic.get(device_id)
     if not device_overlay:
         return
@@ -248,7 +239,7 @@ def optimistic_invalidate(
 def mark_field_write_uncertain(
     hass: HomeAssistant,
     entry_id: str,
-    bucket: dict[str, Any],
+    runtime: AirzoneRuntimeData,
     device_id: str,
     field: str,
     error: BaseException,
@@ -266,7 +257,7 @@ def mark_field_write_uncertain(
         ),
     ) or (isinstance(error, ClientResponseError) and 400 <= error.status < 500):
         return
-    bucket.setdefault("uncertain_fields", {})[device_id, field] = object()
+    runtime.uncertain_fields[device_id, field] = object()
     if field == "sleep_time" and (
         estimates := getattr(entry_runtime(hass, entry_id), "sleep_estimates", None)
     ):
@@ -308,17 +299,14 @@ def schedule_post_write_refresh(
 ) -> Callable[[], None] | None:
     """Request a coordinator refresh after a short delay (coalesced per entry)."""
 
-    bucket = active_entry_bucket(hass, entry_id, coordinator)
-    if (
-        bucket is None
-        or getattr(entry_runtime(hass, entry_id), "sync_manager", None) is not None
-    ):
+    runtime = active_entry_runtime(hass, entry_id, coordinator)
+    if runtime is None or runtime.sync_manager is not None:
         # Existing device cycles observe accepted writes; never create a second GET.
         return None
-    cancel_post_write_refresh(bucket)
+    cancel_post_write_refresh(runtime)
 
     async def refresh_if_active() -> None:
-        if active_entry_bucket(hass, entry_id, coordinator) is bucket:
+        if active_entry_runtime(hass, entry_id, coordinator) is runtime:
             await coordinator.async_request_refresh()
 
     if delay <= 0:
@@ -326,19 +314,20 @@ def schedule_post_write_refresh(
         return None
 
     async def _refresh(_now: Any) -> None:
-        if bucket.get("pending_refresh") is not cancel:
+        if runtime.pending_refresh is not cancel:
             return
-        bucket.pop("pending_refresh")
+        runtime.pending_refresh = None
         await refresh_if_active()
 
     cancel = async_call_later(hass, delay, _refresh)
-    bucket["pending_refresh"] = cancel
+    runtime.pending_refresh = cancel
     return cancel
 
 
-def cancel_post_write_refresh(bucket: dict[str, Any]) -> None:
+def cancel_post_write_refresh(runtime: AirzoneRuntimeData) -> None:
     """Clear and cancel the entry's pending post-write timer."""
-    pending = bucket.pop("pending_refresh", None)
+    pending = runtime.pending_refresh
+    runtime.pending_refresh = None
     if callable(pending):
         try:
             pending()
@@ -353,8 +342,10 @@ def acquire_device_lock(
 ) -> asyncio.Lock:
     """Return a shared asyncio.Lock for writes scoped to (entry, device)."""
 
-    bucket = _entry_bucket(hass, entry_id)
-    locks: dict[str, asyncio.Lock] = bucket.setdefault("device_locks", {})
+    runtime = entry_runtime(hass, entry_id)
+    if runtime is None:
+        return asyncio.Lock()
+    locks = runtime.device_locks
     lock = locks.get(device_id)
     if lock is None:
         lock = locks[device_id] = asyncio.Lock()
@@ -374,10 +365,6 @@ class PowerIntent:
     preset_intent: int
     wakes: bool
 
-    @property
-    def bucket(self) -> dict[str, Any]:
-        return self.runtime.state
-
     def is_active(self) -> bool:
         return (
             entry_runtime(self.hass, self.entry_id) is self.runtime
@@ -388,10 +375,10 @@ class PowerIntent:
     def is_current(self) -> bool:
         return (
             self.is_active()
-            and self.bucket["power_intents"].get(self.device_id) == self.number
+            and self.runtime.power_intents.get(self.device_id) == self.number
             and (
                 not self.wakes
-                or self.bucket.get("scene_preset_intents", {}).get(self.device_id, 0)
+                or self.runtime.scene_preset_intents.get(self.device_id, 0)
                 == self.preset_intent
             )
         )
@@ -449,10 +436,9 @@ def reserve_power_intent(
         or hass.is_stopping
     ):
         return None
-    bucket = runtime.state
-    intents: dict[str, int] = bucket.setdefault("power_intents", {})
+    intents: dict[str, int] = runtime.power_intents
     number = intents.get(device_id, 0) + 1
-    tracking = bucket.get("sleep_tracking", {}).get(device_id)
+    tracking = runtime.sleep_tracking.get(device_id)
     intents[device_id] = number
     if (
         value == 1
@@ -463,7 +449,7 @@ def reserve_power_intent(
     ):
         tracking.activation_wake = number, caller
     # OFF remains independent of preset selection, but its Home PUT does not.
-    preset_intent = bucket.get("scene_preset_intents", {}).get(device_id, 0)
+    preset_intent = runtime.scene_preset_intents.get(device_id, 0)
     return PowerIntent(
         hass,
         coordinator,
@@ -478,11 +464,11 @@ def reserve_power_intent(
 
 def power_is_uncertain(intent: PowerIntent) -> bool:
     """Ignore stale power for deduplication after an ambiguous or partial write."""
-    bucket, device = intent.bucket, intent.device_id
-    marker = bucket.get("uncertain_power", {}).get(device)
+    runtime, device = intent.runtime, intent.device_id
+    marker = runtime.uncertain_power.get(device)
     if marker is None:
         return False
-    overlay = bucket.get("optimistic", {}).get(device, {}).get("power")
+    overlay = runtime.optimistic.get(device, {}).get("power")
     # Only the specific acknowledged P1 overlay can still justify a duplicate.
     return marker is not overlay or intent.hass.loop.time() >= overlay["expires"]
 
@@ -490,7 +476,7 @@ def power_is_uncertain(intent: PowerIntent) -> bool:
 async def async_send_power(intent: PowerIntent, value: int) -> bool:
     """Send P1 under the device lock and record only this attempt's uncertainty."""
     hass, coordinator = intent.hass, intent.coordinator
-    entry_id, device_id, bucket = intent.entry_id, intent.device_id, intent.bucket
+    entry_id, device_id, runtime = intent.entry_id, intent.device_id, intent.runtime
     api = getattr(coordinator, "api", None)
     if api is None:
         _LOGGER.error("API not attached to coordinator; cannot send power command")
@@ -500,10 +486,14 @@ async def async_send_power(intent: PowerIntent, value: int) -> bool:
         # A queued intent may supersede this one while the request is on the
         # wire. Its decision must still account for this dispatched write.
         if intent.is_active():
-            bucket.setdefault("uncertain_power", {})[device_id] = object()
+            runtime.uncertain_power[device_id] = object()
             optimistic_invalidate(hass, entry_id, device_id, "power")
             request_ambiguous_control_readback(
-                hass, coordinator, entry_id=entry_id, device_id=device_id, bucket=bucket
+                hass,
+                coordinator,
+                entry_id=entry_id,
+                device_id=device_id,
+                runtime=runtime,
             )
 
     owner = asyncio.current_task()
@@ -559,13 +549,17 @@ async def async_send_power(intent: PowerIntent, value: int) -> bool:
 
     active = intent.is_active()
     if active:
-        bucket.get("uncertain_power", {}).pop(device_id, None)
+        runtime.uncertain_power.pop(device_id, None)
         optimistic_set(hass, entry_id, device_id, "power", str(value))
-        if value == 1 and (tracking := bucket.get("sleep_tracking", {}).get(device_id)):
+        if value == 1 and (tracking := runtime.sleep_tracking.get(device_id)):
             tracking.off_observed = False
         if cancellation is not None:
             request_ambiguous_control_readback(
-                hass, coordinator, entry_id=entry_id, device_id=device_id, bucket=bucket
+                hass,
+                coordinator,
+                entry_id=entry_id,
+                device_id=device_id,
+                runtime=runtime,
             )
     if cancellation is not None:
         raise cancellation
@@ -596,7 +590,7 @@ async def async_exit_away(
     coordinator: DataUpdateCoordinator[Any],
     entry_id: str,
     device_id: str,
-    bucket: dict[str, Any],
+    runtime: AirzoneRuntimeData,
     preset_intent: int,
     is_current: Callable[[], bool],
 ) -> bool:
@@ -605,8 +599,7 @@ async def async_exit_away(
     def can_clear_away() -> bool:
         return (
             is_current()
-            and bucket.get("scene_preset_intents", {}).get(device_id, 0)
-            == preset_intent
+            and runtime.scene_preset_intents.get(device_id, 0) == preset_intent
             and effective_preset(hass, coordinator, entry_id, device_id) == "away"
         )
 
@@ -617,7 +610,7 @@ async def async_exit_away(
             entry_id,
             device_id,
             "home",
-            bucket,
+            runtime,
             preset_intent,
             can_clear_away,
             automatic_away=True,
@@ -652,7 +645,7 @@ async def async_set_manual_power(
             intent.coordinator,
             intent.entry_id,
             intent.device_id,
-            intent.bucket,
+            intent.runtime,
             intent.preset_intent,
             intent.is_current,
         )
@@ -679,7 +672,7 @@ async def async_write_preset(
     entry_id: str,
     device_id: str,
     preset_mode: str,
-    bucket: dict[str, Any],
+    runtime: AirzoneRuntimeData,
     intent: int,
     is_current: Callable[[], bool],
     *,
@@ -687,10 +680,8 @@ async def async_write_preset(
 ) -> bool:
     """Write a preset under the device lock and publish its acknowledged overlay."""
 
-    runtime = entry_runtime(hass, entry_id)
-
     def entry_active() -> bool:
-        return active_entry_bucket(hass, entry_id, coordinator) is bucket
+        return active_entry_runtime(hass, entry_id, coordinator) is runtime
 
     api = getattr(coordinator, "api", None)
     scenary = preset_to_scenary(preset_mode)
@@ -706,15 +697,15 @@ async def async_write_preset(
     def sleep_observed() -> bool:
         device = (coordinator.data or {}).get(device_id, {})
         raw_sleep = str(device.get("scenary") or "").lower() == "sleep"
-        tracking = bucket.get("sleep_tracking", {}).get(device_id)
+        tracking = runtime.sleep_tracking.get(device_id)
         return raw_sleep or (tracking is not None and tracking.last_scenary == "sleep")
 
     current_preset = effective_preset(hass, coordinator, entry_id, device_id)
-    revisions = bucket.setdefault("scene_revisions", {})
+    revisions = runtime.scene_revisions
     in_sleep = sleep_observed()
-    pending = bucket.setdefault("sleep_exit_pending", {})
+    pending = runtime.sleep_exit_pending
     entry_pending = pending.get(device_id) == "sleep"
-    uncertain_scenes = bucket.setdefault("uncertain_scenes", {})
+    uncertain_scenes = runtime.uncertain_scenes
     if preset_mode == "sleep":
         if device_id in pending:
             raise HomeAssistantError(
@@ -738,7 +729,7 @@ async def async_write_preset(
             coordinator,
             entry_id=entry_id,
             device_id=device_id,
-            bucket=bucket,
+            runtime=runtime,
         )
 
     def fence_ambiguous_scene() -> None:
@@ -807,13 +798,13 @@ async def async_write_preset(
                 request_readback()
         raise
 
-    # A late successful PUT must not recreate a removed entry bucket.
+    # A late successful PUT must not recreate a removed entry runtime.
     if not entry_active():
         return False
 
     uncertain_scenes.pop(device_id, None)
     optimistic_set(hass, entry_id, device_id, "scenary", scenary)
-    bucket.setdefault("scene_preset_last_write", {})[device_id] = (
+    runtime.scene_preset_last_write[device_id] = (
         revisions.get(device_id, 0),
         intent,
     )
@@ -832,14 +823,17 @@ def request_ambiguous_control_readback(
     *,
     entry_id: str,
     device_id: str,
-    bucket: dict[str, Any] | None,
+    runtime: AirzoneRuntimeData | None,
 ) -> None:
     """Read back an uncertain command, never replay the possibly accepted write."""
     # An in-flight write may fail after successful HA unload. Never create
-    # a fresh entry bucket or schedule a task for a removed config entry.
-    if bucket is None or active_entry_bucket(hass, entry_id, coordinator) is not bucket:
+    # a fresh entry runtime or schedule a task for a removed config entry.
+    if (
+        runtime is None
+        or active_entry_runtime(hass, entry_id, coordinator) is not runtime
+    ):
         return
-    if manager := getattr(entry_runtime(hass, entry_id), "sync_manager", None):
+    if manager := runtime.sync_manager:
         manager.request_recovery(device_id, require_fresh=True)
     else:
         schedule_post_write_refresh(hass, coordinator, entry_id=entry_id)
@@ -944,30 +938,29 @@ def device_supports_heat_cool(device: Mapping[str, Any] | dict[str, Any]) -> boo
     return device_supports_p2(device, 4)
 
 
-def sleep_scope(bucket: dict[str, Any], device: str) -> tuple:
-    tracking = bucket.get("sleep_tracking", {}).get(device)
+def sleep_scope(runtime: AirzoneRuntimeData, device: str) -> tuple:
+    tracking = runtime.sleep_tracking.get(device)
     return (
         getattr(tracking, "session_revision", None),
         getattr(tracking, "sleep_started_at_utc", None),
         getattr(tracking, "expected_minutes", None),
-        *(
-            bucket.get(key, {}).get(device, 0)
-            for key in ("power_intents", "scene_preset_intents", "scene_revisions")
-        ),
+        runtime.power_intents.get(device, 0),
+        runtime.scene_preset_intents.get(device, 0),
+        runtime.scene_revisions.get(device, 0),
     )
 
 
-def sleep_off_power_is_certain(bucket: dict[str, Any], device: str) -> bool:
-    overlay = bucket.get("optimistic", {}).get(device, {}).get("power", {})
-    return device not in bucket.get("uncertain_power", {}) and not power_is_on(
+def sleep_off_power_is_certain(runtime: AirzoneRuntimeData, device: str) -> bool:
+    overlay = runtime.optimistic.get(device, {}).get("power", {})
+    return device not in runtime.uncertain_power and not power_is_on(
         overlay.get("value")
     )
 
 
 def sleep_cleanup_candidate(
-    bucket: dict[str, Any], device: str, state: Mapping
+    runtime: AirzoneRuntimeData, device: str, state: Mapping
 ) -> bool:
-    tracking = bucket.get("sleep_tracking", {}).get(device)
+    tracking = runtime.sleep_tracking.get(device)
     return bool(
         tracking
         and not tracking.force_exit_requested
@@ -978,15 +971,15 @@ def sleep_cleanup_candidate(
         )
         and not (
             (wake := tracking.activation_wake) is not None
-            and wake[0] == bucket.get("power_intents", {}).get(device)
+            and wake[0] == runtime.power_intents.get(device)
             and not wake[1].done()
         )
-        and bucket.get("optimistic", {}).get(device, {}).get("scenary", {}).get("value")
+        and runtime.optimistic.get(device, {}).get("scenary", {}).get("value")
         in {None, SCENARY_SLEEP}
         and str(state.get("scenary")).strip().lower() == SCENARY_SLEEP
         and str(state.get("power")).strip().lower() in {"0", "false", "off"}
-        and sleep_off_power_is_certain(bucket, device)
-        and device not in bucket.get("sleep_exit_pending", {})
+        and sleep_off_power_is_certain(runtime, device)
+        and device not in runtime.sleep_exit_pending
     )
 
 
@@ -995,8 +988,8 @@ class SleepExitStatus(str):
 
 
 def sleep_wake_needs_home(intent: PowerIntent) -> bool:
-    bucket, device = intent.bucket, intent.device_id
-    if bucket.get("sleep_exit_pending", {}).get(device) in {
+    runtime, device = intent.runtime, intent.device_id
+    if runtime.sleep_exit_pending.get(device) in {
         "accepted",
         "unverified",
         "rejected",
@@ -1004,7 +997,7 @@ def sleep_wake_needs_home(intent: PowerIntent) -> bool:
     }:
         return True
     state = (intent.coordinator.data or {}).get(device, {})
-    tracking = bucket.get("sleep_tracking", {}).get(device)
+    tracking = runtime.sleep_tracking.get(device)
     if str(state.get("scenary")).strip().lower() != SCENARY_SLEEP and (
         tracking is None or tracking.last_scenary != SCENARY_SLEEP
     ):
@@ -1015,8 +1008,8 @@ def sleep_wake_needs_home(intent: PowerIntent) -> bool:
 
 async def async_prepare_sleep_wake(intent: PowerIntent) -> bool:
     """Confirm Home under the caller's device lock before waking from Sleep."""
-    bucket, device, coordinator = intent.bucket, intent.device_id, intent.coordinator
-    pending = bucket.setdefault("sleep_exit_pending", {})
+    runtime, device, coordinator = intent.runtime, intent.device_id, intent.coordinator
+    pending = runtime.sleep_exit_pending
 
     if pending.get(device) not in {"accepted", "unverified", "sleep"}:
         try:
@@ -1025,7 +1018,7 @@ async def async_prepare_sleep_wake(intent: PowerIntent) -> bool:
                 intent.entry_id,
                 device,
                 coordinator,
-                bucket,
+                runtime,
                 intent.check_dispatch,
             )
         except CommandSuperseded:
@@ -1058,26 +1051,26 @@ async def async_auto_exit_sleep_if_needed(
 ) -> None:
     """Clean up eligible OFF Sleep under the device lock."""
     # Never recreate an unloaded entry during a queued Sleep/wake recheck.
-    bucket = active_entry_bucket(hass, entry_id, coordinator)
-    if bucket is None:
+    runtime = active_entry_runtime(hass, entry_id, coordinator)
+    if runtime is None:
         return
     raw = str(device.get("scenary") or "").lower()
     if raw == SCENARY_VACANT or reason != "expiry":
         return
-    scope = sleep_scope(bucket, device_id)
-    deadlines = bucket.setdefault("sleep_exit_retry_after", {})
+    scope = sleep_scope(runtime, device_id)
+    deadlines = runtime.sleep_exit_retry_after
 
     def check_dispatch() -> None:
         current = (coordinator.data or {}).get(device_id, {})
         entry = getattr(coordinator, "config_entry", None)
         if (
-            active_entry_bucket(hass, entry_id, coordinator) is not bucket
+            active_entry_runtime(hass, entry_id, coordinator) is not runtime
             or (
                 entry is not None
                 and not entry.options.get("sleep_cleanup_enabled", True)
             )
-            or sleep_scope(bucket, device_id) != scope
-            or not sleep_cleanup_candidate(bucket, device_id, current)
+            or sleep_scope(runtime, device_id) != scope
+            or not sleep_cleanup_candidate(runtime, device_id, current)
         ):
             raise CommandSuperseded
 
@@ -1091,7 +1084,7 @@ async def async_auto_exit_sleep_if_needed(
                 entry_id,
                 device_id,
                 coordinator,
-                bucket,
+                runtime,
                 check_dispatch,
                 automatic=True,
             )
@@ -1105,11 +1098,17 @@ async def async_auto_exit_sleep_if_needed(
 
 
 async def async_write_sleep_home(
-    hass, entry_id, device_id, coordinator, bucket, check_dispatch, *, automatic=False
+    hass: HomeAssistant,
+    entry_id: str,
+    device_id: str,
+    coordinator: DataUpdateCoordinator[Any],
+    runtime: AirzoneRuntimeData,
+    check_dispatch: Callable[[], None],
+    *,
+    automatic: bool = False,
 ) -> None:
     check_dispatch()
-    runtime = entry_runtime(hass, entry_id)
-    tracking = bucket.get("sleep_tracking", {}).get(device_id)
+    tracking = runtime.sleep_tracking.get(device_id)
     session_revision = tracking.session_revision if automatic else None
     sent = False
     status = "unverified"
@@ -1135,20 +1134,14 @@ async def async_write_sleep_home(
             status = "rejected"
         raise
     finally:
-        if (
-            sent
-            and runtime is not None
-            and active_entry_bucket(hass, entry_id, coordinator) is bucket
-        ):
+        if sent and active_entry_runtime(hass, entry_id, coordinator) is runtime:
             if not automatic or (
-                bucket.get("sleep_tracking", {}).get(device_id) is tracking
+                runtime.sleep_tracking.get(device_id) is tracking
                 and tracking.session_revision == session_revision
             ):
                 if automatic:
                     tracking.force_exit_requested = True
-                bucket.setdefault("sleep_exit_pending", {})[device_id] = (
-                    SleepExitStatus(status)
-                )
+                runtime.sleep_exit_pending[device_id] = SleepExitStatus(status)
                 if status != "rejected" and (estimates := runtime.sleep_estimates):
                     estimates.discard(device_id)
             if automatic or status != "accepted" or runtime.sync_manager:
@@ -1157,7 +1150,7 @@ async def async_write_sleep_home(
                     coordinator,
                     entry_id=entry_id,
                     device_id=device_id,
-                    bucket=bucket,
+                    runtime=runtime,
                 )
 
 
@@ -1201,7 +1194,10 @@ def build_device_info(device: dict[str, Any], device_id: str) -> DeviceInfo:
 def confirm_optimistic(hass, entry_id, data, touched):
     """Retire only overlays for explicitly received matching fields."""
     changed = False
-    optimistic = _optimistic_bucket(hass, entry_id)
+    runtime = entry_runtime(hass, entry_id)
+    if runtime is None:
+        return False
+    optimistic = runtime.optimistic
     for device, keys in touched.items():
         state = data.get(device, {})
         for key in keys:
@@ -1215,11 +1211,13 @@ def confirm_optimistic(hass, entry_id, data, touched):
 def expire_optimistic(hass, entry_id):
     """Expire overlays even when no enabled entity reads their properties."""
     now = hass.loop.time()
-    optimistic = _optimistic_bucket(hass, entry_id)
+    runtime = entry_runtime(hass, entry_id)
+    if runtime is None:
+        return
+    optimistic = runtime.optimistic
     for device, overlays in list(optimistic.items()):
         for field, overlay in list(overlays.items()):
             if overlay.get("expires", 0) <= now:
-                manager = getattr(entry_runtime(hass, entry_id), "sync_manager", None)
-                if manager is not None:
+                if (manager := runtime.sync_manager) is not None:
                     manager.request_recovery(device)
                 optimistic_invalidate(hass, entry_id, device, field)

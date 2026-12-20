@@ -97,7 +97,7 @@ async def test_initial_refresh_and_rediscovery_use_same_installation_ids(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     try:
-        bucket = runtime_for(hass, entry.entry_id).state
+        bucket = runtime_for(hass, entry.entry_id)
         manager = runtime_for(hass, entry.entry_id).sync_manager
         registry = er.async_get(hass)
         initial_calls = [call.args[0] for call in api.fetch_devices.await_args_list]
@@ -122,8 +122,8 @@ async def test_initial_refresh_and_rediscovery_use_same_installation_ids(
             call.args[0] for call in api.fetch_devices.await_args_list
         ] == expected_calls
         assert initial_calls == expected_calls
-        assert bucket["device_installation_map"] == expected_mapping
-        assert bucket["last_devices_by_inst"] == expected_cache
+        assert bucket.device_installation_map == expected_mapping
+        assert bucket.last_devices_by_inst == expected_cache
         assert manager._installations == expected_mapping
         assert set(entry.runtime_data.coordinator.data) == set(expected_mapping)
         assert initial_entity is not None
@@ -160,6 +160,6 @@ async def test_refresh_preserves_installation_when_nested_id_becomes_empty(
 
     assert [call.args[0] for call in api.fetch_devices.await_args_list] == ["site"]
     assert set(second) == {"dev1"}
-    bucket = runtime_for(hass, entry.entry_id).state
-    assert bucket["device_installation_map"] == {"dev1": "site"}
-    assert bucket["last_devices_by_inst"] == {"site": {"dev1"}}
+    bucket = runtime_for(hass, entry.entry_id)
+    assert bucket.device_installation_map == {"dev1": "site"}
+    assert bucket.last_devices_by_inst == {"site": {"dev1"}}
