@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from typing import Any
 
 import voluptuous as vol
@@ -270,8 +271,19 @@ class AirzoneConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # observe options without reloading; unchanged options fire none.
         from . import _update_listener
 
-        needs_reload = _update_listener not in entry.update_listeners or (
-            token == entry.options.get("user_token")
+        runtime = getattr(entry, "runtime_data", None)
+        has_reload_listener = (
+            runtime is not None
+            and not runtime.closing
+            and any(
+                isinstance(listener, partial)
+                and listener.func is _update_listener
+                and listener.keywords.get("runtime") is runtime
+                for listener in entry.update_listeners
+            )
+        )
+        needs_reload = not has_reload_listener or token == entry.options.get(
+            "user_token"
         )
         new_opts = dict(entry.options)
         new_opts["user_token"] = token
@@ -288,16 +300,12 @@ class AirzoneOptionsFlow(config_entries.OptionsFlow):
         self._entry = config_entry
 
     def _any_device_supports_heat_cool(self) -> bool | None:
-        bucket = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {})
-
-        if "heat_cool_supported" in bucket:
-            cached = bucket.get("heat_cool_supported")
-            if cached is True:
-                return True
-            if cached is False:
-                return False
-
-        coordinator = bucket.get("coordinator")
+        runtime = getattr(self._entry, "runtime_data", None)
+        if runtime is None:
+            return None
+        if runtime.heat_cool_supported is not None:
+            return runtime.heat_cool_supported
+        coordinator = runtime.coordinator
         data = getattr(coordinator, "data", None)
         if not data:
             return None
@@ -309,7 +317,7 @@ class AirzoneOptionsFlow(config_entries.OptionsFlow):
         except Exception:  # noqa: BLE001
             return None
 
-        bucket["heat_cool_supported"] = supports_heat_cool
+        runtime.heat_cool_supported = supports_heat_cool
         return supports_heat_cool
 
     async def async_step_init(

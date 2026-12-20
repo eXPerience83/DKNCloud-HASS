@@ -6,15 +6,16 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from . import push_tls
-from .const import CONF_SLEEP_CLEANUP_ENABLED, DOMAIN
+from .const import CONF_SLEEP_CLEANUP_ENABLED
 
 
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry (sanitized)."""
-    domain_data = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
-    coordinator = domain_data.get("coordinator")
+    runtime = getattr(entry, "runtime_data", None)
+    domain_data = runtime.state if runtime else {}
+    coordinator = runtime.coordinator if runtime else None
 
     result = {
         "entry": {"version": getattr(entry, "version", None)},
@@ -38,7 +39,7 @@ async def async_get_config_entry_diagnostics(
             "devices_count": len(coordinator.data or {}),
             "last_update_success": coordinator.last_update_success,
         }
-    if manager := domain_data.get("sync_manager"):
+    if runtime and (manager := runtime.sync_manager):
         result["synchronization"] = manager.diagnostics()
         result["synchronization"]["overlays_pending"] = sum(
             len(fields) for fields in domain_data.get("optimistic", {}).values()

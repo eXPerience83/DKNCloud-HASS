@@ -102,7 +102,9 @@ async def async_setup(hass, config):
             if any(previous.get(k) != v for k, v in patch.items() if v is not None):
                 observations["device_changed_state"] += 1
             state = manager.state.data[identity]
-            coordinator = hass.data["airzoneclouddaikin"][entry_id[0]]["coordinator"]
+            coordinator = hass.config_entries.async_get_entry(
+                entry_id[0]
+            ).runtime_data.coordinator
             if all(
                 coordinator.data[identity].get(k) == v == state.get(k)
                 for k, v in patch.items()
@@ -194,7 +196,7 @@ async def async_setup(hass, config):
                 await supervisor.stopped.wait()
                 return
             coordinator = entry.runtime_data.coordinator
-            manager = hass.data[entry.domain][entry.entry_id]["sync_manager"]
+            manager = entry.runtime_data.sync_manager
             while not manager.schedulers[device].status.push_active:
                 await asyncio.sleep(0.05)
             while not all(
@@ -256,8 +258,8 @@ async def async_setup(hass, config):
                 gateway.request = observe_cleanup
                 # Publish a synthetic OFF for an established Sleep cycle
                 # through the same route used by device PUSH.
-                bucket = hass.data[entry.domain][entry.entry_id]
-                manager = bucket["sync_manager"]
+                bucket = entry.runtime_data.state
+                manager = entry.runtime_data.sync_manager
                 tracking = bucket["sleep_tracking"][device]
                 tracking.last_scenary = "sleep"
                 tracking.sleep_started_at_utc = (
@@ -326,19 +328,15 @@ async def async_setup(hass, config):
                     )
                 try:
                     if entry is not None:
-                        if bucket := hass.data.get(entry.domain, {}).get(
-                            entry.entry_id
-                        ):
-                            if owner := bucket.get("sync_manager"):
+                        if runtime := getattr(entry, "runtime_data", None):
+                            if owner := runtime.sync_manager:
                                 await owner.close()
                                 report["owned_tasks_closed"] = not owner._tasks and all(
                                     s._task is None for s in owner.schedulers.values()
                                 )
                         await hass.config_entries.async_unload(entry.entry_id)
-                        if bucket := hass.data.get(entry.domain, {}).get(
-                            entry.entry_id
-                        ):
-                            if owner := bucket.get("sync_manager"):
+                        if runtime := getattr(entry, "runtime_data", None):
+                            if owner := runtime.sync_manager:
                                 await owner.close()
                         await hass.config_entries.async_remove(entry.entry_id)
                 except Exception:

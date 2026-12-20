@@ -26,11 +26,11 @@ from custom_components.airzoneclouddaikin.config_flow import CONF_SCAN_INTERVAL
 from custom_components.airzoneclouddaikin.const import (
     CONF_ENABLE_HEAT_COOL,
     CONF_SLEEP_CLEANUP_ENABLED,
-    DOMAIN,
     OFFLINE_DEBOUNCE_SEC,
     ONLINE_BANNER_TTL_SEC,
     PN_KEY_PREFIX,
 )
+from tests.runtime_fixtures import ensure_runtime, install_runtime, runtime_for
 
 
 class FakeSetupAPI:
@@ -193,15 +193,16 @@ async def test_setup_unload_smoke_with_fake_snapshot(
         devices_by_installation={"install-123": [sample_device]},
     )
 
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    assert bucket["coordinator"].data == {"dev1": sample_device}
-    assert bucket["api"] is setup_api_class.instances[-1]
-    assert entry.runtime_data.api is bucket["api"]
-    assert entry.runtime_data.coordinator is bucket["coordinator"]
+    assert runtime_for(hass, entry.entry_id).coordinator.data == {"dev1": sample_device}
+    assert runtime_for(hass, entry.entry_id).api is setup_api_class.instances[-1]
+    assert entry.runtime_data.api is runtime_for(hass, entry.entry_id).api
+    assert (
+        entry.runtime_data.coordinator is runtime_for(hass, entry.entry_id).coordinator
+    )
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.entry_id not in hass.data.get(DOMAIN, {})
+    assert runtime_for(hass, entry.entry_id) is None
 
 
 @pytest.mark.asyncio
@@ -214,7 +215,7 @@ async def test_offline_notification_after_debounce(
     """Offline notification should appear only after debounce."""
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     listener = _latest_coordinator_listener(coordinator)
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
@@ -252,7 +253,7 @@ async def test_online_notification_dismisses_offline_and_schedules_banner(
     """Online transition should dismiss offline and schedule banner cleanup."""
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     listener = _latest_coordinator_listener(coordinator)
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
@@ -321,13 +322,13 @@ async def test_listener_never_raises_on_unknown_placeholders(
     """Unknown placeholders in translated templates should not crash listener."""
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     listener = _latest_coordinator_listener(coordinator)
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
-    hass.data[DOMAIN][entry.entry_id]["notify_strings"] = {
+    runtime_for(hass, entry.entry_id).notify_strings = {
         "offline": {
             "title": "Device {unknown}",
             "message": "Went down at {ts_local} ({unknown}).",
@@ -359,7 +360,7 @@ async def test_online_banner_second_transition_cancels_previous(
     """A second online transition should cancel the previous online banner."""
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     listener = _latest_coordinator_listener(coordinator)
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
@@ -398,7 +399,7 @@ async def test_online_banner_second_transition_cancels_previous(
     monkeypatch.setattr(integration.dt_util, "utcnow", lambda: online_time)
     listener()
 
-    notify_state = hass.data[DOMAIN][entry.entry_id]["notify_state"]["dev-5"]
+    notify_state = runtime_for(hass, entry.entry_id).state["notify_state"]["dev-5"]
     notify_state["last"] = False
 
     later_online = online_time + timedelta(seconds=5)
@@ -424,14 +425,14 @@ async def test_online_to_offline_cancels_online_banner(
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
     listener = _latest_coordinator_listener(
-        hass.data[DOMAIN][entry.entry_id]["coordinator"]
+        runtime_for(hass, entry.entry_id).coordinator
     )
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
     cancel = Mock()
-    notify_state = hass.data[DOMAIN][entry.entry_id]["notify_state"]
+    notify_state = runtime_for(hass, entry.entry_id).state["notify_state"]
     notify_state["dev-6"] = {
         "last": True,
         "since_offline": None,
@@ -441,7 +442,7 @@ async def test_online_to_offline_cancels_online_banner(
 
     base = datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC)
     old = base - timedelta(seconds=integration._OFFLINE_STALE_SECONDS + 10)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     coordinator.data = {"dev-6": {"name": "Unit 6", "connection_date": old.isoformat()}}
 
     monkeypatch.setattr(integration.dt_util, "utcnow", lambda: base)
@@ -462,14 +463,14 @@ async def test_removed_device_cleans_notification_state(
     """Removed devices should clear notification state and dismiss banners."""
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     listener = _latest_coordinator_listener(coordinator)
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
     cancel = Mock()
-    notify_state = hass.data[DOMAIN][entry.entry_id]["notify_state"]
+    notify_state = runtime_for(hass, entry.entry_id).state["notify_state"]
     notify_state["dev-removed"] = {
         "last": True,
         "since_offline": None,
@@ -499,14 +500,14 @@ async def test_removed_device_cleanup_runs_on_empty_data(
     """Empty data should remove stale notify state, but None data should not."""
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     listener = _latest_coordinator_listener(coordinator)
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
     cancel_empty = Mock()
-    notify_state = hass.data[DOMAIN][entry.entry_id]["notify_state"]
+    notify_state = runtime_for(hass, entry.entry_id).state["notify_state"]
     notify_state["dev-removed"] = {
         "last": True,
         "since_offline": None,
@@ -570,13 +571,13 @@ async def test_offline_notification_includes_datetime_connection_date(
     """Datetime connection_date values should be included in notification text."""
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     listener = _latest_coordinator_listener(coordinator)
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
-    hass.data[DOMAIN][entry.entry_id]["notify_strings"] = {
+    runtime_for(hass, entry.entry_id).notify_strings = {
         "offline": {
             "title": "{name} offline",
             "message": "Last {last_iso} ({mins} minutes ago).",
@@ -620,6 +621,7 @@ async def test_async_update_data_uses_installation_id_over_relation_id(
             fetched.append(inst_id)
             return [{"id": "dev-a", "name": "Unit A", "scenary": "home"}]
 
+    ensure_runtime(hass, entry)
     data = await integration._async_update_data(hass, entry, DummyAPI())
 
     assert fetched == ["install-1"]
@@ -648,6 +650,7 @@ async def test_async_update_data_raises_on_initial_partial_installation_error(
             return [{"id": "dev-b", "name": "Unit B", "scenary": "home"}]
 
     with pytest.raises(UpdateFailed, match="partial installation refresh"):
+        ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, DummyAPI())
 
 
@@ -683,9 +686,12 @@ async def test_async_update_data_preserves_failed_installation_from_previous_sna
     # No coordinator device dictionary should expose a redundant freshness flag.
     derive = Mock(wraps=integration._derive_state)
     monkeypatch.setattr(integration, "_derive_state", derive)
+    ensure_runtime(hass, entry)
     first = await integration._async_update_data(hass, entry, DummyAPIOk())
     assert set(first) == {"dev-a", "dev-b"}
-    pending = hass.data[DOMAIN][entry.entry_id].setdefault("sleep_exit_pending", {})
+    pending = runtime_for(hass, entry.entry_id).state.setdefault(
+        "sleep_exit_pending", {}
+    )
     pending.update({"dev-a": "unverified", "dev-b": "unverified"})
 
     class DummyAPIPartial:
@@ -736,6 +742,7 @@ async def test_async_update_data_propagates_cancelled_fetch(
             raise asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
+        ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, DummyAPI())
 
 
@@ -761,9 +768,10 @@ async def test_async_update_data_401_from_one_installation_triggers_reauth(
             return [{"id": "dev-ok", "name": "Unit OK", "scenary": "home"}]
 
     with pytest.raises(ConfigEntryAuthFailed, match=r"Authentication required \(401\)"):
+        ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, DummyAPI())
 
-    assert "reauth_requested" not in hass.data[DOMAIN][entry.entry_id]
+    assert "reauth_requested" not in runtime_for(hass, entry.entry_id).state
 
 
 @pytest.mark.asyncio
@@ -776,13 +784,13 @@ async def test_removed_cleanup_keeps_failed_installation_devices_only(
     """Removed-device cleanup should spare devices from failed installations."""
     entry = dkn_config_entry_factory()
     await _setup_entry(hass, entry, setup_api_class)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coordinator = runtime_for(hass, entry.entry_id).coordinator
     listener = _latest_coordinator_listener(coordinator)
 
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
     bucket["last_update_had_install_errors"] = True
     bucket["failed_installations_last_update"] = {"inst-b"}
     bucket["device_installation_map"] = {
@@ -833,6 +841,7 @@ async def test_async_update_data_prunes_removed_installation_cache_state(
                 return [{"id": "dev-a", "name": "Unit A", "scenary": "home"}]
             return [{"id": "dev-b", "name": "Unit B", "scenary": "home"}]
 
+    ensure_runtime(hass, entry)
     await integration._async_update_data(hass, entry, DummyAPIInitial())
 
     class DummyAPIRemovedA:
@@ -843,7 +852,7 @@ async def test_async_update_data_prunes_removed_installation_cache_state(
             return [{"id": "dev-b", "name": "Unit B2", "scenary": "home"}]
 
     data = await integration._async_update_data(hass, entry, DummyAPIRemovedA())
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
 
     assert set(data) == {"dev-b"}
     assert "inst-a" not in bucket["last_devices_by_inst"]
@@ -868,7 +877,7 @@ async def test_config_entry_reload_reconstructs_coordinator_with_same_device(
         installations=[{"installation_id": "installation-1"}],
         devices_by_installation={"installation-1": [sample_device]},
     )
-    initial_api = hass.data[DOMAIN][entry.entry_id]["api"]
+    initial_api = runtime_for(hass, entry.entry_id).api
     entities = entity_registry.async_entries_for_config_entry(
         entity_registry.async_get(hass), entry.entry_id
     )
@@ -882,9 +891,8 @@ async def test_config_entry_reload_reconstructs_coordinator_with_same_device(
 
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    assert bucket["api"] is not initial_api
-    assert bucket["coordinator"].data["dev1"]["id"] == "dev1"
+    assert runtime_for(hass, entry.entry_id).api is not initial_api
+    assert runtime_for(hass, entry.entry_id).coordinator.data["dev1"]["id"] == "dev1"
     after = entity_registry.async_entries_for_config_entry(
         entity_registry.async_get(hass), entry.entry_id
     )
@@ -912,17 +920,17 @@ async def test_entry_restart_simulation_reuses_token_and_cleans_state(
         installations=[{"installation_id": "site"}],
         devices_by_installation={"site": [sample_device]},
     )
-    first_api = hass.data[DOMAIN][entry.entry_id]["api"]
-    hass.data[DOMAIN][entry.entry_id]["pending_refresh"] = object()
+    first_api = runtime_for(hass, entry.entry_id).api
+    runtime_for(hass, entry.entry_id).state["pending_refresh"] = object()
     assert await hass.config_entries.async_unload(entry.entry_id)
-    assert entry.entry_id not in hass.data[DOMAIN]
+    assert runtime_for(hass, entry.entry_id) is None
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    second = hass.data[DOMAIN][entry.entry_id]
-    assert second["api"] is not first_api
-    assert second["api"].token == "synthetic-token"
+    second = runtime_for(hass, entry.entry_id).state
+    assert runtime_for(hass, entry.entry_id).api is not first_api
+    assert runtime_for(hass, entry.entry_id).api.token == "synthetic-token"
     assert "pending_refresh" not in second
-    assert second["coordinator"].data["dev1"]["id"] == "dev1"
+    assert runtime_for(hass, entry.entry_id).coordinator.data["dev1"]["id"] == "dev1"
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -942,7 +950,7 @@ async def test_options_update_reloads_with_fixed_compatibility_interval(
         installations=[{"installation_id": "site-1"}],
         devices_by_installation={"site-1": [sample_device]},
     )
-    previous = hass.data[DOMAIN][entry.entry_id]["api"]
+    previous = runtime_for(hass, entry.entry_id).api
     token = entry.options["user_token"]
 
     # Exercise the actual HA options manager, not only an internal entry update.
@@ -954,13 +962,14 @@ async def test_options_update_reloads_with_fixed_compatibility_interval(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
 
-    bucket = hass.data[DOMAIN][entry.entry_id]
     assert CONF_SCAN_INTERVAL not in entry.options
     assert entry.options["user_token"] == token
-    assert bucket["api"] is not previous
-    assert bucket["scan_interval"] == 10
-    assert bucket["coordinator"].update_interval == timedelta(seconds=10)
-    assert bucket["coordinator"].data["dev1"]["id"] == "dev1"
+    assert runtime_for(hass, entry.entry_id).api is not previous
+    assert runtime_for(hass, entry.entry_id).scan_interval == 10
+    assert runtime_for(hass, entry.entry_id).coordinator.update_interval == timedelta(
+        seconds=10
+    )
+    assert runtime_for(hass, entry.entry_id).coordinator.data["dev1"]["id"] == "dev1"
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -1026,7 +1035,7 @@ async def test_options_heat_cool_toggle_reloads_without_identity_changes(
         assert entry.options["user_token"] == original_token
         assert entry.options["preserve-me"] == "untouched"
         assert entry.runtime_data.api is not previous_api
-        assert hass.data[DOMAIN][entry.entry_id]["heat_cool_opt_in"] is enabled
+        assert runtime_for(hass, entry.entry_id).heat_cool_opt_in is enabled
         assert registry_snapshot() == original_ids
         assert ("heat_cool" in selectable_modes()) is enabled
 
@@ -1054,12 +1063,16 @@ async def test_unload_platform_failure_retains_entry_bucket_and_cleans_timers(
     entry.add_to_hass(hass)
     cancel = Mock()
     pending_refresh = Mock()
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-        "notify_state": {"device": {"online_cancel": cancel}},
-        "pending_refresh": pending_refresh,
-        "device_locks": {"device": asyncio.Lock()},
-    }
-    original_lock = hass.data[DOMAIN][entry.entry_id]["device_locks"]["device"]
+    install_runtime(
+        hass,
+        entry.entry_id,
+        {
+            "notify_state": {"device": {"online_cancel": cancel}},
+            "pending_refresh": pending_refresh,
+            "device_locks": {"device": asyncio.Lock()},
+        },
+    )
+    original_lock = runtime_for(hass, entry.entry_id).state["device_locks"]["device"]
     await original_lock.acquire()
     unload_platforms = AsyncMock(
         side_effect=failure if isinstance(failure, Exception) else None,
@@ -1070,8 +1083,8 @@ async def test_unload_platform_failure_retains_entry_bucket_and_cleans_timers(
     assert not await integration.async_unload_entry(hass, entry)
 
     unload_platforms.assert_awaited_once_with(entry, integration.PLATFORMS)
-    assert entry.entry_id in hass.data[DOMAIN]
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    assert runtime_for(hass, entry.entry_id) is not None
+    bucket = runtime_for(hass, entry.entry_id).state
     cancel.assert_called_once_with()
     assert bucket["notify_state"]["device"]["online_cancel"] is None
     assert bucket["pending_refresh"] is pending_refresh
@@ -1101,4 +1114,5 @@ async def test_initial_snapshot_auth_error_precedes_sibling_cancellation(
             raise _client_response_error(401)
 
     with pytest.raises(ConfigEntryAuthFailed):
+        ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, API())

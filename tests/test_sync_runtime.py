@@ -17,6 +17,7 @@ from custom_components.airzoneclouddaikin.helpers import (
     acquire_device_lock,
     optimistic_set,
 )
+from tests.runtime_fixtures import runtime_for
 
 
 def _mark_synthetic_sleep_off(bucket, dev_id="dev1") -> None:
@@ -112,7 +113,7 @@ async def test_verified_connector_runtime_and_silent_local_clock(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await asyncio.wait_for(subscribed.wait(), 5)
     coordinator = entry.runtime_data.coordinator
-    manager = hass.data[DOMAIN][entry.entry_id]["sync_manager"]
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     assert coordinator.update_interval is None
     assert coordinator.data["dev1"]["power"] == "0"
     registry = er.async_get(hass)
@@ -180,7 +181,7 @@ async def test_verified_connector_runtime_and_silent_local_clock(
     subscribed.clear()
     assert await hass.config_entries.async_setup(entry.entry_id)
     await asyncio.wait_for(subscribed.wait(), 5)
-    replacement = hass.data[DOMAIN][entry.entry_id]["sync_manager"]
+    replacement = runtime_for(hass, entry.entry_id).sync_manager
     assert replacement is not manager
     assert entry.runtime_data.coordinator.update_interval is None
     assert registry_ids == {
@@ -262,8 +263,8 @@ async def test_explicit_refresh_one_applied_off_get_authorizes_cleanup(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     recovery = Mock()
     monkeypatch.setattr(manager, "request_recovery", recovery)
     generation = manager.state.generation
@@ -323,8 +324,8 @@ async def test_inflight_get_discarded_power_cannot_confirm_pushed_off(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     recovery = Mock()
     monkeypatch.setattr(manager, "request_recovery", recovery)
     generation = manager.state.generation
@@ -376,7 +377,7 @@ async def test_queued_topology_discovery_is_fenced_after_auth_failure(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    manager = hass.data[DOMAIN][entry.entry_id]["sync_manager"]
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def wait(_):
@@ -443,10 +444,12 @@ async def test_sleep_cleanup_is_joined_and_cannot_reenter_on_close(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
     coordinator = entry.runtime_data.coordinator
     recovery = Mock()
-    monkeypatch.setattr(bucket["sync_manager"], "request_recovery", recovery)
+    monkeypatch.setattr(
+        runtime_for(hass, entry.entry_id).sync_manager, "request_recovery", recovery
+    )
     coordinator.data["dev1"].update(
         scenary="sleep",
         power="0",
@@ -527,8 +530,8 @@ async def test_sleep_pending_requires_explicit_remote_scene_to_clear(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     device_id = "dev1"
     generation = manager.state.generation
     pending = bucket.setdefault("sleep_exit_pending", {})
@@ -574,8 +577,8 @@ async def test_sleep_started_off_closes_after_activation_minute(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     generation = manager.state.generation
 
     off = {**sample_device, "scenary": "sleep", "power": "0", "sleep_time": 30}
@@ -703,8 +706,8 @@ async def test_rejected_scene_power_cannot_auto_cleanup_new_sleep(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     generation = manager.state.generation
     optimistic_set(hass, entry.entry_id, "dev1", "scenary", "sleep")
     tracking = bucket["sleep_tracking"]["dev1"]
@@ -742,8 +745,8 @@ async def test_disabled_automatic_cleanup_keeps_raw_sleep_after_confirmed_off(
     entry = dkn_config_entry_factory(options={CONF_SLEEP_CLEANUP_ENABLED: False})
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     generation = manager.state.generation
     await manager.event("dev1", {"scenary": "sleep", "power": "0"}, generation)
     _mark_synthetic_sleep_off(bucket)
@@ -774,9 +777,11 @@ async def test_stale_power_snapshot_cannot_trigger_sleep_cleanup(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
     recovery = Mock()
-    monkeypatch.setattr(bucket["sync_manager"], "request_recovery", recovery)
+    monkeypatch.setattr(
+        runtime_for(hass, entry.entry_id).sync_manager, "request_recovery", recovery
+    )
     try:
         device = coordinator.data["dev1"]
         device.update(scenary="sleep", power="1")
@@ -863,11 +868,13 @@ async def test_sleep_expiry_recheck_clears_before_lock_then_remains_eligible(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
     coordinator = entry.runtime_data.coordinator
     tracking = bucket["sleep_tracking"]["dev1"]
     recovery = Mock()
-    monkeypatch.setattr(bucket["sync_manager"], "request_recovery", recovery)
+    monkeypatch.setattr(
+        runtime_for(hass, entry.entry_id).sync_manager, "request_recovery", recovery
+    )
 
     lock = acquire_device_lock(hass, entry.entry_id, "dev1")
     await lock.acquire()
@@ -937,7 +944,7 @@ async def test_information_cooldown_does_not_queue_climate_control(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     try:
-        manager = hass.data[DOMAIN][entry.entry_id]["sync_manager"]
+        manager = runtime_for(hass, entry.entry_id).sync_manager
         registry = er.async_get(hass)
         climate_id = registry.async_get_entity_id("climate", DOMAIN, "dev1_climate")
         assert climate_id is not None
@@ -1013,10 +1020,12 @@ async def test_unsent_sleep_cleanup_waits_for_cooldown_then_remains_eligible(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
     coordinator = entry.runtime_data.coordinator
     recovery = Mock()
-    monkeypatch.setattr(bucket["sync_manager"], "request_recovery", recovery)
+    monkeypatch.setattr(
+        runtime_for(hass, entry.entry_id).sync_manager, "request_recovery", recovery
+    )
     coordinator.data["dev1"].update(
         scenary="sleep",
         power="0",
@@ -1110,8 +1119,8 @@ async def test_sleep_get_dispatched_before_session_change_is_ineligible(
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     clock = 40.0
 
     async def sleep(delay):
@@ -1191,8 +1200,8 @@ async def test_get_predating_sleep_exit_readback_cannot_clear_pending_scene(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     now = 40.0
 
     async def sleep(delay):
@@ -1252,11 +1261,11 @@ async def test_startup_sleep_uses_applied_power(
     assert await hass.config_entries.async_setup(entry.entry_id)
     try:
         await hass.async_block_till_done()
-        bucket = hass.data[DOMAIN][entry.entry_id]
+        bucket = runtime_for(hass, entry.entry_id).state
         assert bucket["sleep_tracking"]["dev1"].activation_until is None
         assert bucket["sleep_tracking"]["dev1"].end is None
         if power == "external":
-            manager = bucket["sync_manager"]
+            manager = runtime_for(hass, entry.entry_id).sync_manager
             now = integration.dt_util.utcnow()
             monkeypatch.setattr(integration.dt_util, "utcnow", lambda: now)
             await manager.event(
@@ -1317,8 +1326,8 @@ async def test_sleep_scene_ordering(
     assert await hass.config_entries.async_setup(entry.entry_id)
     tasks = []
     try:
-        bucket = hass.data[DOMAIN][entry.entry_id]
-        manager = bucket["sync_manager"]
+        bucket = runtime_for(hass, entry.entry_id).state
+        manager = runtime_for(hass, entry.entry_id).sync_manager
         budget_now = 0.0
 
         async def elapse(delay):
@@ -1406,8 +1415,8 @@ async def sleep_session_runtime(
     entry = dkn_config_entry_factory()
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     budget_now = 0.0
 
     async def elapse(delay):
@@ -1517,14 +1526,20 @@ async def test_old_get_on_cannot_start_new_sleep_diagnostic(
         tracking = bucket["sleep_tracking"]["dev1"]
         release.set()
         await asyncio.wait_for(old_read, 2)
-        assert bucket["coordinator"].data["dev1"]["power"] == "1"
+        assert runtime_for(hass, "dkn-entry").coordinator.data["dev1"]["power"] == "1"
         first_on_after_old_get = tracking.first_on_observation
 
         now += timedelta(minutes=10, seconds=1)
         await push(power="1")
-        assert bucket["coordinator"].data["dev1"]["sleep_overdue"] is False
+        assert (
+            runtime_for(hass, "dkn-entry").coordinator.data["dev1"]["sleep_overdue"]
+            is False
+        )
         await push(power="1")
-        assert bucket["coordinator"].data["dev1"]["sleep_overdue"] is False
+        assert (
+            runtime_for(hass, "dkn-entry").coordinator.data["dev1"]["sleep_overdue"]
+            is False
+        )
         assert tracking.first_on_observation == now
         assert first_on_after_old_get is None
         api.async_set_scenary.assert_not_awaited()
@@ -1564,8 +1579,8 @@ async def test_applied_get_resolves_only_received_uncertain_fields(
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     coordinator = entry.runtime_data.coordinator
-    bucket = hass.data[DOMAIN][entry.entry_id]
-    manager = bucket["sync_manager"]
+    bucket = runtime_for(hass, entry.entry_id).state
+    manager = runtime_for(hass, entry.entry_id).sync_manager
     markers = bucket["uncertain_fields"] = {
         ("dev1", "mode"): object(),
         ("dev1", "sleep_time"): object(),
@@ -1629,7 +1644,12 @@ async def test_sleep_estimate_after_entry_reload(
     )
     end = now + timedelta(minutes=5)
     assert bucket["sleep_tracking"]["dev1"].end == end
-    assert bucket["coordinator"].data["dev1"]["sleep_estimated_end"] == end.isoformat()
+    assert (
+        runtime_for(hass, entry.entry_id).coordinator.data["dev1"][
+            "sleep_estimated_end"
+        ]
+        == end.isoformat()
+    )
     await hass.async_block_till_done()
     writes = (
         api.put_device_fields.await_count,
@@ -1642,10 +1662,10 @@ async def test_sleep_estimate_after_entry_reload(
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
-    new_bucket = hass.data[DOMAIN][entry.entry_id]
+    new_bucket = runtime_for(hass, entry.entry_id).state
     assert new_bucket is not bucket
     tracking = new_bucket["sleep_tracking"]["dev1"]
-    data = new_bucket["coordinator"].data["dev1"]
+    data = runtime_for(hass, entry.entry_id).coordinator.data["dev1"]
     assert not tracking.start_known
     assert not tracking.off_observed
     assert tracking.activation_until is None
@@ -1665,19 +1685,29 @@ async def test_sleep_estimate_after_entry_reload(
     remote.update(scenary="sleep", sleep_time=5)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    new_bucket = hass.data[DOMAIN][entry.entry_id]
-    data = new_bucket["coordinator"].data["dev1"]
+    new_bucket = runtime_for(hass, entry.entry_id).state
+    data = runtime_for(hass, entry.entry_id).coordinator.data["dev1"]
     assert data["sleep_estimated_end"] == (end.isoformat() if restore else None)
     if restore:
-        new_manager = new_bucket["sync_manager"]
+        new_manager = runtime_for(hass, entry.entry_id).sync_manager
         remote["sleep_time"] = 10
         await new_manager.event(
             "dev1", {"sleep_time": 10}, new_manager.state.generation
         )
-        assert new_bucket["coordinator"].data["dev1"]["sleep_estimated_end"] is None
+        assert (
+            runtime_for(hass, entry.entry_id).coordinator.data["dev1"][
+                "sleep_estimated_end"
+            ]
+            is None
+        )
         remote["sleep_time"] = 5
         await new_manager.event("dev1", {"sleep_time": 5}, new_manager.state.generation)
-        assert new_bucket["coordinator"].data["dev1"]["sleep_estimated_end"] is None
+        assert (
+            runtime_for(hass, entry.entry_id).coordinator.data["dev1"][
+                "sleep_estimated_end"
+            ]
+            is None
+        )
     assert (
         api.put_device_fields.await_count,
         api.async_set_scenary.await_count,

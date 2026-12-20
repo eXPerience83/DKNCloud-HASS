@@ -10,7 +10,7 @@ from homeassistant.components.climate.const import ClimateEntityFeature, HVACMod
 from homeassistant.core import HomeAssistant
 
 from custom_components.airzoneclouddaikin.climate import AirzoneClimate
-from custom_components.airzoneclouddaikin.const import DOMAIN
+from tests.runtime_fixtures import install_runtime, runtime_for
 
 
 def _make_climate(
@@ -23,12 +23,12 @@ def _make_climate(
     """Instantiate an AirzoneClimate with a lightweight coordinator."""
     entry_id = "entry"
     device_id = "device"
-    hass.data.setdefault(DOMAIN, {}).setdefault(entry_id, {})["heat_cool_opt_in"] = (
-        heat_cool_opt_in
-    )
+    (
+        runtime_for(hass, entry_id) or install_runtime(hass, entry_id, {})
+    ).heat_cool_opt_in = heat_cool_opt_in
 
     coordinator = dummy_coordinator_factory({device_id: device_snapshot})
-    hass.data[DOMAIN][entry_id]["coordinator"] = coordinator
+    runtime_for(hass, entry_id).coordinator = coordinator
     entity = AirzoneClimate(coordinator, entry_id, device_id)
     entity.hass = hass
     return entity

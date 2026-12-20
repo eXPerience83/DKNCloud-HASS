@@ -31,6 +31,7 @@ from custom_components.airzoneclouddaikin.const import (
     API_LOGIN,
     DOMAIN,
 )
+from tests.runtime_fixtures import ensure_runtime, runtime_for
 
 
 def _unauthorized() -> ClientResponseError:
@@ -526,7 +527,7 @@ async def test_real_http_malformed_devices_preserves_per_installation_snapshot(
     assert set(coordinator.data) == {"dev-a", "dev-b"}
     assert coordinator.data["dev-a"]["name"] == "Unit A"
     assert coordinator.data["dev-b"]["name"] == "Unit B updated"
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
     assert bucket["last_update_had_install_errors"] is True
     assert bucket["failed_installations_last_update"] == {"site-A"}
     assert set(bucket["last_data"]) == {"dev-a", "dev-b"}
@@ -579,8 +580,9 @@ async def test_real_http_malformed_devices_fails_initial_snapshot(
         "user@example.com", async_get_clientsession(hass), token="synthetic-token"
     )
     with pytest.raises(UpdateFailed, match="partial installation refresh"):
+        ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, api)
-    bucket = hass.data[DOMAIN][entry.entry_id]
+    bucket = runtime_for(hass, entry.entry_id).state
     assert bucket.get("has_successful_snapshot", False) is False
     assert "last_data" not in bucket
     assert bucket["last_update_had_install_errors"] is True

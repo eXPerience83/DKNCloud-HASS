@@ -146,13 +146,11 @@ async def async_setup(hass, config):
             )
             await hass.config_entries.async_add(entry)
             async with asyncio.timeout(60):
-                while getattr(entry, "runtime_data", None) is None or not hass.data.get(
-                    "airzoneclouddaikin", {}
-                ).get(entry.entry_id, {}).get("sync_manager"):
+                while not getattr(
+                    getattr(entry, "runtime_data", None), "sync_manager", None
+                ):
                     await asyncio.sleep(0.1)
-                manager = hass.data["airzoneclouddaikin"][entry.entry_id][
-                    "sync_manager"
-                ]
+                manager = entry.runtime_data.sync_manager
                 while (
                     not manager.schedulers["device"].status.push_active
                     or manager.channel_errors.get("device2") != 403
@@ -284,9 +282,7 @@ async def async_setup(hass, config):
             )
             await hass.config_entries.async_reload(entry.entry_id)
             await asyncio.sleep(1)
-            replacement = hass.data["airzoneclouddaikin"][entry.entry_id][
-                "sync_manager"
-            ]
+            replacement = entry.runtime_data.sync_manager
             await hass.config_entries.async_unload(entry.entry_id)
             report["owned_tasks_closed"] = (
                 not manager._tasks
@@ -306,8 +302,8 @@ async def async_setup(hass, config):
             async def close_owner():
                 if entry is None:
                     return
-                bucket = hass.data.get("airzoneclouddaikin", {}).get(entry.entry_id, {})
-                if owner := bucket.get("sync_manager"):
+                runtime = getattr(entry, "runtime_data", None)
+                if runtime and (owner := runtime.sync_manager):
                     await owner.close()
 
             await finish_lab(

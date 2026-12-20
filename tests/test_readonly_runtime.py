@@ -10,6 +10,7 @@ from aiohttp import ClientSession, web
 import custom_components.airzoneclouddaikin as integration
 from custom_components.airzoneclouddaikin import push_adapter
 from scripts.lab_policy import LocalReadOnlySession as ReadOnlySession
+from tests.runtime_fixtures import runtime_for
 
 
 async def test_real_entry_loopback_and_control_barrier(
@@ -98,7 +99,7 @@ async def test_real_entry_loopback_and_control_barrier(
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await asyncio.wait_for(delivered.wait(), 5)
-        manager = hass.data[integration.DOMAIN][entry.entry_id]["sync_manager"]
+        manager = runtime_for(hass, entry.entry_id).sync_manager
         for _ in range(100):
             if entry.runtime_data.coordinator.data["dev1"]["power"] == "0":
                 break
@@ -132,9 +133,7 @@ async def test_real_entry_loopback_and_control_barrier(
         coordinator = entry.runtime_data.coordinator
         # The security barrier must also protect an automatic cleanup
         # requested for a session-consistent OFF, not just a timeout hint.
-        tracking = hass.data[integration.DOMAIN][entry.entry_id]["sleep_tracking"][
-            "dev1"
-        ]
+        tracking = runtime_for(hass, entry.entry_id).state["sleep_tracking"]["dev1"]
         tracking.last_scenary = "sleep"
         tracking.sleep_started_at_utc = integration.dt_util.utcnow() - timedelta(
             minutes=6
