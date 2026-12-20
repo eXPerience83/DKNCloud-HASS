@@ -137,3 +137,14 @@ with unchanged coverage floors and protected `tests`/smoke aggregation. Check
 Revert the partition if it changes assertions, introduces flakiness, or fails
 to improve CI under repeated runs. This is a scheduling experiment, not a
 claim that waiting windows can safely be shortened.
+
+## Current concurrency policy
+
+The tests and minimum-compatibility workflows cancel superseded runs only for
+an individual pull request. Push, scheduled and manual runs use separate run
+identities, including attempts, so they do not replace one another while pending.
+All events continue to run the full suites. The repository's current documents
+are release, compatibility, CI, security, device-validation or audit contracts;
+no documentation-only exemption has been established. Reassess explicit paths
+and their consumers before introducing one. Historical timings above describe
+prior runs and do not measure this concurrency change.
