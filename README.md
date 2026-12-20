@@ -35,6 +35,13 @@ Install through the **built-in Marketplace in Home Assistant 2026.11 or newer** 
 
 **Published versions:** Check [GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases) for the stable release and optional prereleases. Code on `main` can contain changes **not yet published**; passing CI is not a real-device compatibility certification.
 
+### 0.6.1 — upgrading from 0.6.0
+
+This patch updates how the integration owns and retires temporary state.
+The minimum remains Home Assistant 2026.11.0 (Python 3.14). Existing
+config entries, entity and device identifiers, and stored Sleep estimates
+require no additional migration. Back up Home Assistant before upgrading.
+
 ### 0.6.0 — upgrading from earlier releases
 
 Version 0.6.0 promotes the tested b3 runtime without further functional

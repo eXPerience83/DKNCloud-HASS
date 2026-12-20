@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.1] - 2026-12-20
+
+### Changed
+
+- Complete the move of temporary integration state to each config entry's
+  typed runtime. Home Assistant 2026.11.0 or newer (Python 3.14) is still
+  required. Back up Home Assistant before upgrading. An upgrade from 0.6.0
+  preserves entity and device identifiers, config entries, and the Sleep
+  estimate storage format without an additional migration (#58, #288, #289).
+
+### Fixed
+
+- Keep late callbacks and command results bound to the runtime that started
+  them. Drain pending Sleep estimate writes during runtime retirement so an
+  old Store cannot overwrite its successor after a failed setup or reload
+  (#58, #288).
+
 ## [0.6.0] - 2026-11-29
 
 > **Stable release candidate, promoting the validated 0.6.0b3 runtime.**
