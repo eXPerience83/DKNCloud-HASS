@@ -69,7 +69,7 @@ async def test_two_installations_fetch_concurrently_without_external_io(
         release.set()
     data = await asyncio.wait_for(task, timeout=3)
     assert set(data) == {"unit-first", "unit-second"}
-    assert runtime_for(hass, entry.entry_id).state["has_successful_snapshot"] is True
+    assert runtime_for(hass, entry.entry_id).has_successful_snapshot is True
 
 
 async def test_devices_without_server_id_use_normalized_mac_fallback(
@@ -256,7 +256,7 @@ async def test_unload_only_cancels_timers_and_removes_its_own_runtime(
     try:
         async with asyncio.timeout(5):
             await closing.wait()
-            install_runtime(hass, entry.entry_id, successor)
+            successor_runtime = install_runtime(hass, entry.entry_id, successor)
             finish_close.set()
             assert await task
     finally:
@@ -265,7 +265,7 @@ async def test_unload_only_cancels_timers_and_removes_its_own_runtime(
 
     timer.assert_called_once_with()
     assert old_runtime.closing
-    assert runtime_for(hass, entry.entry_id).state is successor
+    assert runtime_for(hass, entry.entry_id) is successor_runtime
     successor["pending_refresh"].assert_not_called()
 
 
@@ -298,13 +298,13 @@ async def test_retired_polling_refresh_cannot_continue_or_publish(
     )
     original = {"coordinator": object()}
     successor = {"coordinator": object()}
-    install_runtime(hass, entry, original)
+    original_runtime = install_runtime(hass, entry, original)
     ensure_runtime(hass, entry)
     task = asyncio.create_task(integration._async_update_data(hass, entry, api))
     try:
         async with asyncio.timeout(5):
             await started.wait()
-            install_runtime(hass, entry.entry_id, successor)
+            successor_runtime = install_runtime(hass, entry.entry_id, successor)
             release.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -312,9 +312,10 @@ async def test_retired_polling_refresh_cannot_continue_or_publish(
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
-    assert runtime_for(hass, entry.entry_id).state is successor
-    assert not successor
-    assert "last_data" not in original
+    assert runtime_for(hass, entry.entry_id) is successor_runtime
+    assert successor_runtime.last_data is None
+    assert not successor_runtime.device_installation_map
+    assert original_runtime.last_data is None
     api.fetch_installations.assert_awaited_once_with()
     assert api.fetch_devices.await_count == (phase == "devices")
 
@@ -328,10 +329,10 @@ async def test_rest_polling_clears_only_the_uncertainty_seen_at_get_start(hass):
 
     entry = MockConfigEntry(domain=DOMAIN)
     uncertain = {}
-    bucket = (
-        runtime_for(hass, entry.entry_id) or install_runtime(hass, entry.entry_id, {})
-    ).state
-    bucket["uncertain_power"] = uncertain
+    bucket = runtime_for(hass, entry.entry_id) or install_runtime(
+        hass, entry.entry_id, {}
+    )
+    bucket.uncertain_power = uncertain
     entered, release = asyncio.Event(), asyncio.Event()
     calls = 0
 

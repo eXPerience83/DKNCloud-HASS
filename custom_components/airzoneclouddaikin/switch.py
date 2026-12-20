@@ -14,13 +14,13 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .__init__ import AirzoneConfigEntry, AirzoneCoordinator
+from .__init__ import AirzoneConfigEntry, AirzoneCoordinator, AirzoneRuntimeData
 from .const import DOMAIN
 from .device_state import power_is_on
 from .helpers import (
     PowerDelegation,
     acquire_device_lock,
-    active_entry_bucket,
+    active_entry_runtime,
     async_set_manual_power,
     build_device_info,
     delegated_power_intent,
@@ -67,8 +67,8 @@ class AirzonePowerSwitch(CoordinatorEntity[AirzoneCoordinator], SwitchEntity):
         await super().async_added_to_hass()
         self._climate_entity_id = self._resolve_climate_entity_id()
 
-    def _active_entry_bucket(self) -> dict[str, Any] | None:
-        return active_entry_bucket(self.hass, self._entry_id, self.coordinator)
+    def _active_entry_runtime(self) -> AirzoneRuntimeData | None:
+        return active_entry_runtime(self.hass, self._entry_id, self.coordinator)
 
     @property
     def _device(self) -> dict[str, Any]:
@@ -109,7 +109,7 @@ class AirzonePowerSwitch(CoordinatorEntity[AirzoneCoordinator], SwitchEntity):
     # -----------------------------
     def _handle_coordinator_update(self) -> None:
         """Called by the coordinator when data is refreshed."""
-        if self._active_entry_bucket() is None:
+        if self._active_entry_runtime() is None:
             return
         dev = self._device
         base_name = dev.get("name") or "Airzone Device"
@@ -220,10 +220,10 @@ class AirzonePowerSwitch(CoordinatorEntity[AirzoneCoordinator], SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the device delegating to the climate entity when possible."""
-        bucket = self._active_entry_bucket()
-        if bucket is None or await self._async_delegate_climate_power("turn_on"):
+        runtime = self._active_entry_runtime()
+        if runtime is None or await self._async_delegate_climate_power("turn_on"):
             return
-        if self._active_entry_bucket() is bucket:
+        if self._active_entry_runtime() is runtime:
             await self._fallback_turn_on()
 
     async def _fallback_turn_on(self) -> None:
@@ -232,10 +232,10 @@ class AirzonePowerSwitch(CoordinatorEntity[AirzoneCoordinator], SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off the device delegating to the climate entity when possible."""
-        bucket = self._active_entry_bucket()
-        if bucket is None or await self._async_delegate_climate_power("turn_off"):
+        runtime = self._active_entry_runtime()
+        if runtime is None or await self._async_delegate_climate_power("turn_off"):
             return
-        if self._active_entry_bucket() is bucket:
+        if self._active_entry_runtime() is runtime:
             await self._fallback_turn_off()
 
     async def _fallback_turn_off(self) -> None:

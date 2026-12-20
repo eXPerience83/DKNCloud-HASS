@@ -21,11 +21,7 @@ def install_runtime(hass, entry_id, values):
     if entry is None:
         entry = MockConfigEntry(domain=DOMAIN, entry_id=entry_id)
         entry.add_to_hass(hass)
-    runtime = AirzoneRuntimeData(values.get("api"), values.get("coordinator"))
-    for name in runtime.__slots__:
-        if name != "state" and name in values:
-            setattr(runtime, name, values.pop(name))
-    runtime.state = values
+    runtime = AirzoneRuntimeData(**({"api": None, "coordinator": None} | values))
     entry.runtime_data = runtime
     return runtime
 

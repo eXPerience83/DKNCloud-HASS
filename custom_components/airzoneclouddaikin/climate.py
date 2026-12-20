@@ -15,7 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .__init__ import AirzoneConfigEntry, AirzoneCoordinator
+from .__init__ import AirzoneConfigEntry, AirzoneCoordinator, AirzoneRuntimeData
 from .airzone_api import CommandNotSentCooldown, CommandSuperseded
 from .commands import modmaquina_payload
 from .const import (
@@ -26,7 +26,7 @@ from .device_state import power_is_on
 from .helpers import (
     PowerDelegation,
     acquire_device_lock,
-    active_entry_bucket,
+    active_entry_runtime,
     async_exit_away,
     async_send_power,
     async_set_manual_power,
@@ -109,8 +109,8 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
 
     # ---- Helpers ---------------------------------------------------------
 
-    def _active_entry_bucket(self) -> dict[str, Any] | None:
-        return active_entry_bucket(self.hass, self._entry_id, self.coordinator)
+    def _active_entry_runtime(self) -> AirzoneRuntimeData | None:
+        return active_entry_runtime(self.hass, self._entry_id, self.coordinator)
 
     @property
     def _device(self) -> dict[str, Any]:
@@ -277,16 +277,16 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
             _LOGGER.error("API handle missing in coordinator; cannot set scenary")
             return
 
-        bucket = self._active_entry_bucket()
-        if bucket is None:
+        runtime = self._active_entry_runtime()
+        if runtime is None:
             return
 
         def entry_active() -> bool:
-            return self._active_entry_bucket() is bucket
+            return self._active_entry_runtime() is runtime
 
-        revisions = bucket.setdefault("scene_revisions", {})
+        revisions = runtime.scene_revisions
         revision = revisions.get(self._device_id, 0)
-        intents = bucket.setdefault("scene_preset_intents", {})
+        intents = runtime.scene_preset_intents
         intent = intents.get(self._device_id, 0)
         intent += 1
         intents[self._device_id] = intent
@@ -296,9 +296,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                 # Discard superseded preset requests.
                 return
             current_revision = revisions.get(self._device_id, 0)
-            previous_write = bucket.get("scene_preset_last_write", {}).get(
-                self._device_id
-            )
+            previous_write = runtime.scene_preset_last_write.get(self._device_id)
             if current_revision != revision and not (
                 previous_write is not None
                 and previous_write[0] == current_revision
@@ -313,7 +311,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                 self._entry_id,
                 self._device_id,
                 preset_mode,
-                bucket,
+                runtime,
                 intent,
                 lambda: intents.get(self._device_id, 0) == intent,
             ):
@@ -386,8 +384,8 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
         except TypeError, ValueError:
             return
 
-        bucket = self._active_entry_bucket()
-        if bucket is None:
+        runtime = self._active_entry_runtime()
+        if runtime is None:
             return
 
         mode = self.hvac_mode
@@ -398,11 +396,11 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
             _LOGGER.debug("Ignoring set_temperature in mode %s", mode)
             return
 
-        preset_intent = bucket.get("scene_preset_intents", {}).get(self._device_id, 0)
+        preset_intent = runtime.scene_preset_intents.get(self._device_id, 0)
 
         def can_adjust() -> bool:
             return (
-                self._active_entry_bucket() is bucket
+                self._active_entry_runtime() is runtime
                 and self.hvac_mode == mode
                 and not self._display_only_heat_cool_alias()
             )
@@ -416,7 +414,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                 self.coordinator,
                 self._entry_id,
                 self._device_id,
-                bucket,
+                runtime,
                 preset_intent,
                 can_adjust,
             ):
@@ -432,7 +430,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
             temp_int = int(round(float(temp)))
             if mode in (HVACMode.COOL, HVACMode.HEAT_COOL):
                 await self._send_p_event("P7", f"{temp_int}.0")
-                if self._active_entry_bucket() is not bucket:
+                if self._active_entry_runtime() is not runtime:
                     return
                 optimistic_set(
                     self.hass,
@@ -443,7 +441,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                 )
             else:
                 await self._send_p_event("P8", f"{temp_int}.0")
-                if self._active_entry_bucket() is not bucket:
+                if self._active_entry_runtime() is not runtime:
                     return
                 optimistic_set(
                     self.hass,
@@ -496,8 +494,8 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Accept normalized labels (low/medium/high) or numeric strings."""
-        bucket = self._active_entry_bucket()
-        if bucket is None:
+        runtime = self._active_entry_runtime()
+        if runtime is None:
             return
 
         if self._display_only_heat_cool_alias():
@@ -512,7 +510,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
             _LOGGER.debug("Invalid fan_mode %s (allowed %s)", fan_mode, allowed)
             return
 
-        preset_intent = bucket.get("scene_preset_intents", {}).get(self._device_id, 0)
+        preset_intent = runtime.scene_preset_intents.get(self._device_id, 0)
 
         # Map label to numeric when normalized
         value_to_send = (
@@ -538,7 +536,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
 
         def can_adjust() -> bool:
             return (
-                self._active_entry_bucket() is bucket
+                self._active_entry_runtime() is runtime
                 and self.hvac_mode == mode
                 and not self._display_only_heat_cool_alias()
                 and fan_mode in (self.fan_modes or [])
@@ -559,7 +557,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                 self.coordinator,
                 self._entry_id,
                 self._device_id,
-                bucket,
+                runtime,
                 preset_intent,
                 can_adjust,
             ):
@@ -567,7 +565,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
             if not can_adjust():
                 return
             await self._send_p_event(option, value_to_send)
-            if self._active_entry_bucket() is not bucket:
+            if self._active_entry_runtime() is not runtime:
                 return
             optimistic_set(
                 self.hass, self._entry_id, self._device_id, key, value_to_send
@@ -644,12 +642,12 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
             await self._async_set_power(0, hvac_off=True)
             return
 
-        bucket = self._active_entry_bucket()
-        if bucket is None:
+        runtime = self._active_entry_runtime()
+        if runtime is None:
             return
 
         def entry_active() -> bool:
-            return self._active_entry_bucket() is bucket
+            return self._active_entry_runtime() is runtime
 
         # A reported P2=6/7 is only a HEAT_COOL state alias. Never treat
         # telemetry as proof that P2=4 is selectable. Reject a forced HA
@@ -697,7 +695,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                 self.coordinator,
                 self._entry_id,
                 self._device_id,
-                bucket,
+                runtime,
                 intent.preset_intent,
                 intent.is_current,
             ):
@@ -712,7 +710,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
             needs_power = power_is_uncertain(intent) or not self._device_power_on()
             if (
                 not needs_power
-                and (self._device_id, "mode") not in bucket.get("uncertain_fields", {})
+                and (self._device_id, "mode") not in runtime.uncertain_fields
                 and self._hvac_from_device() == hvac_mode
                 and not normalize_fan_alias
             ):
@@ -754,7 +752,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                         mark_field_write_uncertain(
                             self.hass,
                             self._entry_id,
-                            bucket,
+                            runtime,
                             self._device_id,
                             "mode",
                             error,
@@ -763,12 +761,10 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                         if not power_is_on(self._device.get("power")):
                             # Keep the accepted overlay usable for its TTL.
                             # Its removal must not make older raw power reliable.
-                            overlay = bucket.get("optimistic", {}).get(
-                                self._device_id, {}
+                            overlay = runtime.optimistic.get(self._device_id, {})
+                            runtime.uncertain_power[self._device_id] = (
+                                overlay.get("power") or object()
                             )
-                            bucket.setdefault("uncertain_power", {})[
-                                self._device_id
-                            ] = overlay.get("power") or object()
                         self.async_write_ha_state()
                     if powered_on or (
                         not cancelled_unsent
@@ -781,7 +777,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                             self.coordinator,
                             entry_id=self._entry_id,
                             device_id=self._device_id,
-                            bucket=bucket,
+                            runtime=runtime,
                         )
                 if isinstance(error, CommandSuperseded):
                     return
@@ -789,7 +785,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
 
             if not entry_active():
                 return
-            bucket.get("uncertain_fields", {}).pop((self._device_id, "mode"), None)
+            runtime.uncertain_fields.pop((self._device_id, "mode"), None)
             optimistic_set(
                 self.hass, self._entry_id, self._device_id, "mode", selected_mode
             )
@@ -843,8 +839,8 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
 
         {"event":{"cgi":"modmaquina","device_id":<id>,"option":"P#","value":...}}
         """
-        bucket = self._active_entry_bucket()
-        if bucket is None:
+        runtime = self._active_entry_runtime()
+        if runtime is None:
             return
         api = getattr(self.coordinator, "api", None)
         if api is None:
@@ -867,7 +863,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                     self.coordinator,
                     entry_id=self._entry_id,
                     device_id=self._device_id,
-                    bucket=bucket,
+                    runtime=runtime,
                 )
             raise
         except Exception as err:
@@ -879,7 +875,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
                     self.coordinator,
                     entry_id=self._entry_id,
                     device_id=self._device_id,
-                    bucket=bucket,
+                    runtime=runtime,
                 )
             _LOGGER.warning(
                 "Failed to send_event %s=%s: %s",
@@ -894,7 +890,7 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        if self._active_entry_bucket() is None:
+        if self._active_entry_runtime() is None:
             return
         device = self._device
         name = device.get("name") or self._attr_name

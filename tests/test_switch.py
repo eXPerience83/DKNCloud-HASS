@@ -27,9 +27,7 @@ def _make_switch(
     """Instantiate an AirzonePowerSwitch with a fake coordinator attached."""
     entry_id = "entry"
     device_id = device_snapshot.get("id", "device")
-    (runtime_for(hass, entry_id) or install_runtime(hass, entry_id, {})).state[
-        "optimistic"
-    ] = {}
+    (runtime_for(hass, entry_id) or install_runtime(hass, entry_id, {})).optimistic = {}
 
     coordinator = dummy_coordinator_factory({device_id: device_snapshot})
     runtime_for(hass, entry_id).coordinator = coordinator

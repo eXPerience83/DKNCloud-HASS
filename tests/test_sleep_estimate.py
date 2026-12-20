@@ -284,7 +284,7 @@ async def test_failed_setup_drains_sleep_before_reload(
                 entry.runtime_data.coordinator.data["dev1"]["sleep_estimated_end"]
                 == (now + timedelta(minutes=30)).isoformat()
             )
-            assert not entry.runtime_data.state["sleep_tracking"]["dev1"].start_known
+            assert not entry.runtime_data.sleep_tracking["dev1"].start_known
 
             successor = entry.runtime_data.sleep_estimates
             successor.remember("dev1", now, 45)

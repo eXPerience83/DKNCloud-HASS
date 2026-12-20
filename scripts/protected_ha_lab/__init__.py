@@ -258,9 +258,8 @@ async def async_setup(hass, config):
                 gateway.request = observe_cleanup
                 # Publish a synthetic OFF for an established Sleep cycle
                 # through the same route used by device PUSH.
-                bucket = entry.runtime_data.state
                 manager = entry.runtime_data.sync_manager
-                tracking = bucket["sleep_tracking"][device]
+                tracking = entry.runtime_data.sleep_tracking[device]
                 tracking.last_scenary = "sleep"
                 tracking.sleep_started_at_utc = (
                     integration.dt_util.utcnow() - timedelta(minutes=6)

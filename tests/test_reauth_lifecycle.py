@@ -527,23 +527,23 @@ async def test_real_http_malformed_devices_preserves_per_installation_snapshot(
     assert set(coordinator.data) == {"dev-a", "dev-b"}
     assert coordinator.data["dev-a"]["name"] == "Unit A"
     assert coordinator.data["dev-b"]["name"] == "Unit B updated"
-    bucket = runtime_for(hass, entry.entry_id).state
-    assert bucket["last_update_had_install_errors"] is True
-    assert bucket["failed_installations_last_update"] == {"site-A"}
-    assert set(bucket["last_data"]) == {"dev-a", "dev-b"}
+    bucket = runtime_for(hass, entry.entry_id)
+    assert bucket.last_update_had_install_errors is True
+    assert bucket.failed_installations_last_update == {"site-A"}
+    assert set(bucket.last_data) == {"dev-a", "dev-b"}
 
     cloud["site_a_reply"] = {"devices": [dict(sample_device, id="dev-a", name="A2")]}
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert coordinator.data["dev-a"]["name"] == "A2"
-    assert bucket["last_update_had_install_errors"] is False
+    assert bucket.last_update_had_install_errors is False
 
     # A valid empty devices list, unlike an invalid payload, clears site A.
     cloud["site_a_reply"] = {"devices": []}
     await coordinator.async_refresh()
     await hass.async_block_till_done()
     assert set(coordinator.data) == {"dev-b"}
-    assert bucket["last_update_had_install_errors"] is False
+    assert bucket.last_update_had_install_errors is False
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -582,10 +582,10 @@ async def test_real_http_malformed_devices_fails_initial_snapshot(
     with pytest.raises(UpdateFailed, match="partial installation refresh"):
         ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, api)
-    bucket = runtime_for(hass, entry.entry_id).state
-    assert bucket.get("has_successful_snapshot", False) is False
-    assert "last_data" not in bucket
-    assert bucket["last_update_had_install_errors"] is True
+    bucket = runtime_for(hass, entry.entry_id)
+    assert bucket.has_successful_snapshot is False
+    assert bucket.last_data is None
+    assert bucket.last_update_had_install_errors is True
 
 
 @pytest.mark.parametrize("transition", ["unload", "reload"])

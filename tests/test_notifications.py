@@ -399,7 +399,7 @@ async def test_online_banner_second_transition_cancels_previous(
     monkeypatch.setattr(integration.dt_util, "utcnow", lambda: online_time)
     listener()
 
-    notify_state = runtime_for(hass, entry.entry_id).state["notify_state"]["dev-5"]
+    notify_state = runtime_for(hass, entry.entry_id).notify_state["dev-5"]
     notify_state["last"] = False
 
     later_online = online_time + timedelta(seconds=5)
@@ -432,7 +432,7 @@ async def test_online_to_offline_cancels_online_banner(
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
     cancel = Mock()
-    notify_state = runtime_for(hass, entry.entry_id).state["notify_state"]
+    notify_state = runtime_for(hass, entry.entry_id).notify_state
     notify_state["dev-6"] = {
         "last": True,
         "since_offline": None,
@@ -470,7 +470,7 @@ async def test_removed_device_cleans_notification_state(
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
     cancel = Mock()
-    notify_state = runtime_for(hass, entry.entry_id).state["notify_state"]
+    notify_state = runtime_for(hass, entry.entry_id).notify_state
     notify_state["dev-removed"] = {
         "last": True,
         "since_offline": None,
@@ -507,7 +507,7 @@ async def test_removed_device_cleanup_runs_on_empty_data(
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
     cancel_empty = Mock()
-    notify_state = runtime_for(hass, entry.entry_id).state["notify_state"]
+    notify_state = runtime_for(hass, entry.entry_id).notify_state
     notify_state["dev-removed"] = {
         "last": True,
         "since_offline": None,
@@ -689,9 +689,7 @@ async def test_async_update_data_preserves_failed_installation_from_previous_sna
     ensure_runtime(hass, entry)
     first = await integration._async_update_data(hass, entry, DummyAPIOk())
     assert set(first) == {"dev-a", "dev-b"}
-    pending = runtime_for(hass, entry.entry_id).state.setdefault(
-        "sleep_exit_pending", {}
-    )
+    pending = runtime_for(hass, entry.entry_id).sleep_exit_pending
     pending.update({"dev-a": "unverified", "dev-b": "unverified"})
 
     class DummyAPIPartial:
@@ -771,7 +769,7 @@ async def test_async_update_data_401_from_one_installation_triggers_reauth(
         ensure_runtime(hass, entry)
         await integration._async_update_data(hass, entry, DummyAPI())
 
-    assert "reauth_requested" not in runtime_for(hass, entry.entry_id).state
+    assert runtime_for(hass, entry.entry_id).last_data is None
 
 
 @pytest.mark.asyncio
@@ -790,17 +788,17 @@ async def test_removed_cleanup_keeps_failed_installation_devices_only(
     monkeypatch.setattr(integration.persistent_notification, "async_create", Mock())
     monkeypatch.setattr(integration.persistent_notification, "async_dismiss", Mock())
 
-    bucket = runtime_for(hass, entry.entry_id).state
-    bucket["last_update_had_install_errors"] = True
-    bucket["failed_installations_last_update"] = {"inst-b"}
-    bucket["device_installation_map"] = {
+    bucket = runtime_for(hass, entry.entry_id)
+    bucket.last_update_had_install_errors = True
+    bucket.failed_installations_last_update = {"inst-b"}
+    bucket.device_installation_map = {
         "dev-a": "inst-a",
         "dev-b": "inst-b",
     }
 
     cancel_a = Mock()
     cancel_b = Mock()
-    notify_state = bucket["notify_state"]
+    notify_state = bucket.notify_state
     notify_state["dev-a"] = {
         "last": True,
         "since_offline": None,
@@ -852,11 +850,11 @@ async def test_async_update_data_prunes_removed_installation_cache_state(
             return [{"id": "dev-b", "name": "Unit B2", "scenary": "home"}]
 
     data = await integration._async_update_data(hass, entry, DummyAPIRemovedA())
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
 
     assert set(data) == {"dev-b"}
-    assert "inst-a" not in bucket["last_devices_by_inst"]
-    assert "dev-a" not in bucket["device_installation_map"]
+    assert "inst-a" not in bucket.last_devices_by_inst
+    assert "dev-a" not in bucket.device_installation_map
 
 
 @pytest.mark.asyncio
@@ -921,15 +919,15 @@ async def test_entry_restart_simulation_reuses_token_and_cleans_state(
         devices_by_installation={"site": [sample_device]},
     )
     first_api = runtime_for(hass, entry.entry_id).api
-    runtime_for(hass, entry.entry_id).state["pending_refresh"] = object()
+    runtime_for(hass, entry.entry_id).pending_refresh = object()
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert runtime_for(hass, entry.entry_id) is None
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    second = runtime_for(hass, entry.entry_id).state
+    second = runtime_for(hass, entry.entry_id)
     assert runtime_for(hass, entry.entry_id).api is not first_api
     assert runtime_for(hass, entry.entry_id).api.token == "synthetic-token"
-    assert "pending_refresh" not in second
+    assert second.pending_refresh is None
     assert runtime_for(hass, entry.entry_id).coordinator.data["dev1"]["id"] == "dev1"
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -1052,7 +1050,7 @@ async def test_options_heat_cool_toggle_reloads_without_identity_changes(
 
 
 @pytest.mark.parametrize("failure", [False, RuntimeError("unload failed")])
-async def test_unload_platform_failure_retains_entry_bucket_and_cleans_timers(
+async def test_unload_platform_failure_retains_runtime_and_cleans_timers(
     hass: HomeAssistant,
     dkn_config_entry_factory: Callable[..., MockConfigEntry],
     monkeypatch: pytest.MonkeyPatch,
@@ -1072,7 +1070,7 @@ async def test_unload_platform_failure_retains_entry_bucket_and_cleans_timers(
             "device_locks": {"device": asyncio.Lock()},
         },
     )
-    original_lock = runtime_for(hass, entry.entry_id).state["device_locks"]["device"]
+    original_lock = runtime_for(hass, entry.entry_id).device_locks["device"]
     await original_lock.acquire()
     unload_platforms = AsyncMock(
         side_effect=failure if isinstance(failure, Exception) else None,
@@ -1084,12 +1082,12 @@ async def test_unload_platform_failure_retains_entry_bucket_and_cleans_timers(
 
     unload_platforms.assert_awaited_once_with(entry, integration.PLATFORMS)
     assert runtime_for(hass, entry.entry_id) is not None
-    bucket = runtime_for(hass, entry.entry_id).state
+    bucket = runtime_for(hass, entry.entry_id)
     cancel.assert_called_once_with()
-    assert bucket["notify_state"]["device"]["online_cancel"] is None
-    assert bucket["pending_refresh"] is pending_refresh
+    assert bucket.notify_state["device"]["online_cancel"] is None
+    assert bucket.pending_refresh is pending_refresh
     pending_refresh.assert_not_called()
-    assert bucket["device_locks"]["device"] is original_lock
+    assert bucket.device_locks["device"] is original_lock
     assert original_lock.locked()
     original_lock.release()
 

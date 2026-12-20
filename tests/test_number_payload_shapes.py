@@ -57,9 +57,7 @@ def _make_entity(
     """Instantiate a number entity with a fake coordinator and API."""
     entry_id = "entry"
     device_id = "dev1"
-    (runtime_for(hass, entry_id) or install_runtime(hass, entry_id, {})).state[
-        "optimistic"
-    ] = {}
+    (runtime_for(hass, entry_id) or install_runtime(hass, entry_id, {})).optimistic = {}
 
     api = DummyAPI()
     coordinator = dummy_coordinator_factory({device_id: device_data}, api)
@@ -250,7 +248,7 @@ async def test_late_successful_number_put_cannot_update_unloaded_entry(
     entity, api = _make_entity(
         hass, dummy_coordinator_factory, entity_cls, device_data={field: initial}
     )
-    bucket = runtime_for(hass, "entry").state
+    bucket = runtime_for(hass, "entry")
     manager = Mock()
     runtime_for(hass, "entry").sync_manager = manager
     writes: list[dict[str, Any]] = []
@@ -278,7 +276,7 @@ async def test_late_successful_number_put_cannot_update_unloaded_entry(
 
     await asyncio.wait_for(task, timeout=3)
     assert writes == [{field: value}]
-    assert field not in bucket.get("optimistic", {}).get("dev1", {})
+    assert field not in bucket.optimistic.get("dev1", {})
     state_updates.assert_not_called()
     manager.request_recovery.assert_not_called()
     if unload_status == "removed":
@@ -317,8 +315,8 @@ async def test_replaced_entry_ignores_late_ambiguous_number_put(
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(task, timeout=3)
     new_manager.request_recovery.assert_not_called()
-    assert "optimistic" not in runtime_for(hass, "entry").state
-    assert "uncertain_fields" not in runtime_for(hass, "entry").state
+    assert not runtime_for(hass, "entry").optimistic
+    assert not runtime_for(hass, "entry").uncertain_fields
 
 
 @pytest.mark.parametrize("unload_status", ["removed", "closing"])
@@ -378,7 +376,7 @@ async def test_sleep_time_payload_is_root_level(
         expected_minutes=30,
         sleep_started_at_utc=dt_util.utcnow(),
     )
-    runtime_for(hass, "entry").state["sleep_tracking"] = {"dev1": tracking}
+    runtime_for(hass, "entry").sleep_tracking = {"dev1": tracking}
     assert tracking.end is not None
     await entity.async_set_native_value(40)
 
@@ -657,7 +655,7 @@ async def test_number_uncertainty_requires_fresh_applied_field(
     entity, api = _make_entity(
         hass, dummy_coordinator_factory, entity_cls, device_data={field: initial}
     )
-    bucket = runtime_for(hass, "entry").state
+    bucket = runtime_for(hass, "entry")
     runtime_for(hass, "entry").sync_manager = Mock()
     entry = hass.config_entries.async_get_entry("entry")
     old = _sleep_get_context(bucket)

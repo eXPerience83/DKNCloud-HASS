@@ -20,7 +20,7 @@ from .airzone_api import AirzoneAPI, CommandNotSentCooldown
 from .const import DOMAIN
 from .helpers import (
     acquire_device_lock,
-    active_entry_bucket,
+    active_entry_runtime,
     build_device_info,
     clamp_number,
     mark_field_write_uncertain,
@@ -190,14 +190,14 @@ class _BaseDKNNumber(CoordinatorEntity[AirzoneCoordinator], NumberEntity):
 
         payload: dict[str, Any] = {self._field_name: ivalue}
 
-        bucket = active_entry_bucket(self.hass, self._entry_id, self.coordinator)
-        if bucket is None:
+        runtime = active_entry_runtime(self.hass, self._entry_id, self.coordinator)
+        if runtime is None:
             return
 
         def entry_active() -> bool:
             return (
-                active_entry_bucket(self.hass, self._entry_id, self.coordinator)
-                is bucket
+                active_entry_runtime(self.hass, self._entry_id, self.coordinator)
+                is runtime
             )
 
         lock = acquire_device_lock(self.hass, self._entry_id, self._device_id)
@@ -210,13 +210,12 @@ class _BaseDKNNumber(CoordinatorEntity[AirzoneCoordinator], NumberEntity):
             if (
                 current is not None
                 and current == ivalue
-                and (self._device_id, self._field_name)
-                not in bucket.get("uncertain_fields", {})
+                and (self._device_id, self._field_name) not in runtime.uncertain_fields
             ):
                 return
 
             tracking = (
-                bucket.get("sleep_tracking", {}).get(self._device_id)
+                runtime.sleep_tracking.get(self._device_id)
                 if self._field_name == "sleep_time"
                 else None
             )
@@ -243,7 +242,7 @@ class _BaseDKNNumber(CoordinatorEntity[AirzoneCoordinator], NumberEntity):
                     mark_field_write_uncertain(
                         self.hass,
                         self._entry_id,
-                        bucket,
+                        runtime,
                         self._device_id,
                         self._field_name,
                         error,
@@ -259,7 +258,7 @@ class _BaseDKNNumber(CoordinatorEntity[AirzoneCoordinator], NumberEntity):
                         self.coordinator,
                         entry_id=self._entry_id,
                         device_id=self._device_id,
-                        bucket=bucket,
+                        runtime=runtime,
                     )
                 raise
 
@@ -267,9 +266,7 @@ class _BaseDKNNumber(CoordinatorEntity[AirzoneCoordinator], NumberEntity):
             if not entry_active():
                 return
             invalidate_sleep_estimate()
-            bucket.get("uncertain_fields", {}).pop(
-                (self._device_id, self._field_name), None
-            )
+            runtime.uncertain_fields.pop((self._device_id, self._field_name), None)
             optimistic_set(
                 self.hass, self._entry_id, self._device_id, self._field_name, ivalue
             )
