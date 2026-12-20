@@ -2205,7 +2205,7 @@ async def test_partial_mode_command_stays_with_its_runtime(
     entry.runtime_data.sync_manager = old_manager
     entity.coordinator.api = api
     new_manager = Mock()
-    successor = {"coordinator": Mock(), "sync_manager": new_manager}
+    successor = None
     blocked = asyncio.Event()
     release = asyncio.Event()
     commands = []
@@ -2229,7 +2229,11 @@ async def test_partial_mode_command_stays_with_its_runtime(
         async with asyncio.timeout(5):
             await blocked.wait()
             if lifecycle == "replacement":
-                install_runtime(hass, entry.entry_id, successor)
+                successor = install_runtime(
+                    hass,
+                    entry.entry_id,
+                    {"coordinator": Mock(), "sync_manager": new_manager},
+                )
             else:
                 assert (await async_unload_entry(hass, entry)) is (
                     lifecycle == "unload"
@@ -2259,6 +2263,13 @@ async def test_partial_mode_command_stays_with_its_runtime(
         old_manager.request_recovery.assert_not_called()
         if lifecycle == "unload":
             assert entry.runtime_data.closing
+        else:
+            assert successor is not None
+            assert runtime_for(hass, entry.entry_id) is successor
+            assert not successor.optimistic
+            assert not successor.uncertain_power
+            assert not successor.uncertain_fields
+            assert successor.pending_refresh is None
 
 
 @pytest.mark.parametrize("command", ["climate_p1", "climate_p2", "switch"])
