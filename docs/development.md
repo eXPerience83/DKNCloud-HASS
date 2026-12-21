@@ -5,9 +5,9 @@ This is maintainer-facing documentation. For installation and user features, sta
 ## Supported baseline and compatibility policy
 
 - **Minimum Home Assistant version:** **2026.11.0** (`hacs.json`). This is a deliberate support-floor change: older Home Assistant versions are not supported by new builds.
-- **Required locked test baseline:** Python **3.14.10**, Home Assistant **2026.11.0**, official `pytest-homeassistant==2026.11.0`. The reviewed `uv.lock` must match exactly. A separate, hash-locked minimum-HA lane is fixed to 2026.11.0 and always executes its full suite, even when the main baseline is also 2026.11.0, because transitive dependency graphs can differ.
-- **Validation:** The official stable HA 2026.11 locked suite and the independent, SHA-256 hash-locked minimum compatibility suite passed on `main` on 2026-11-08 (including Ruff, HACS, hassfest and ZIP packaging). Real-device and native Marketplace smoke testing remain separate, pending gates (#121). The earlier 384-test beta probe (#164) was preliminary evidence only.
-- **Python 3.15:** Not validated for the current HA 2026.11 harness.
+- **Required locked test baseline:** `.python-version` selects the exact development interpreter. `pyproject.toml` declares Python compatibility, uv resolution environments, the required uv version and coordinated direct test dependencies; `uv.lock` records the resolved environment. The reviewed baseline updater maintains the current Home Assistant and official `pytest-homeassistant` pair. The separate hash-locked minimum-HA lane always executes its full suite, even when the two HA versions coincide, because transitive dependency graphs can differ.
+- **Validation:** The official stable HA 2026.11 locked suite and the independent, SHA-256 hash-locked minimum compatibility suite passed on `main` on 2026-11-08 (including Ruff, HACS, hassfest and ZIP packaging). At the time, real-device and native Marketplace smoke testing were separate, pending gates (#121); see the checklist for subsequent evidence. The earlier 384-test beta probe (#164) was preliminary evidence only.
+- **Python 3.15:** Not validated for the current locked test baseline. CI versions alone do not establish full integration compatibility.
 
 The migration is tracked in [#109](https://github.com/eXPerience83/DKNCloud-HASS/issues/109) and [#163](https://github.com/eXPerience83/DKNCloud-HASS/issues/163); the independent [HA 2026.11 real-device checklist](./ha-2026.11-smoke.md) is tracked in [#121](https://github.com/eXPerience83/DKNCloud-HASS/issues/121).
 

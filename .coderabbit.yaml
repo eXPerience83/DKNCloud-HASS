@@ -84,7 +84,11 @@ reviews:
   path_instructions:
     - path: "**/*.py"
       instructions: |
-        This repository targets Python 3.14+ and Home Assistant 2026.3+.
+        Use pyproject.toml for declared Python compatibility and hacs.json plus
+        the minimum-HA validation contract for the supported Home Assistant floor.
+        The current coordinated test dependencies are in pyproject.toml; uv.lock
+        records their resolved environment. CI alone does not establish full
+        integration compatibility.
 
         Review Python changes with that baseline in mind:
         - Do not request compatibility with Python 3.13 or older.
@@ -154,7 +158,8 @@ reviews:
         - Avoid blocking network operations outside async-safe patterns.
         - Preserve reauth and duplicate-entry behavior.
         - Preserve stable unique IDs.
-        - Keep imports and Home Assistant exceptions aligned with HA 2026.3+ APIs.
+        - Keep imports and Home Assistant exceptions compatible with the supported
+          minimum in hacs.json and the independent minimum-HA validation contract.
 
     - path: "custom_components/airzoneclouddaikin/climate.py"
       instructions: |
@@ -204,10 +209,13 @@ reviews:
         Check:
         - Minimal permissions.
         - concurrency is present where appropriate.
-        - actions are pinned to versioned major tags.
-        - setup-python uses python-version "3.14" unless intentionally changed.
+        - external actions are pinned to audited full 40-character commit SHAs
+          with trailing version comments.
+        - Use .python-version for the exact development interpreter; check
+          pyproject.toml for Python compatibility, uv resolution environments,
+          and tool.uv.required-version.
         - shell: bash is present when using `set -euo pipefail`.
-        - ruff check and black --check fail the job on issues.
+        - `ruff check` and `ruff format --check` fail the job on issues.
         - pytest runs without real network calls or real credentials.
         - Release ZIPs do not include custom_components/ as a prefix.
         - Release ZIPs include manifest.json and __init__.py at the ZIP root.
@@ -227,7 +235,11 @@ reviews:
         - No tests depending on real network calls or real Airzone credentials.
         - No shared mutable fixtures that hide ordering bugs.
         - No sys.modules stubs that leak across tests.
-        - Tests should run under Python 3.14 with pytest>=9.
+        - Use the coordinated HA, official pytest-homeassistant and pytest
+          dependencies in pyproject.toml and their resolved versions in uv.lock.
+          The independent minimum environment uses .github/requirements/minimum-ha.in
+          and .github/requirements/minimum-ha.txt; do not infer full compatibility
+          from either test lane alone.
 
     - path: "tests/_ha_stubs.py"
       instructions: |
@@ -244,7 +256,9 @@ reviews:
     - path: "README.md"
       instructions: |
         Review for user-facing accuracy and upgrade safety.
-        - Compatibility must stay aligned with Python 3.14+ and Home Assistant 2026.3+.
+        - Align supported compatibility with pyproject.toml, hacs.json and the
+          minimum-HA validation contract; distinguish the current test baseline
+          from the supported minimum and preserve dated validation evidence.
         - Do not document unimplemented features as available.
         - Installation, HACS, troubleshooting, and release notes must stay consistent.
         - If behavior depends on observed backend quirks, cross-check info.md.
@@ -263,7 +277,8 @@ reviews:
     - path: "AGENTS.md"
       instructions: |
         Review repository instructions as policy for AI agents.
-        - Keep them accurate for Python 3.14+ and HA 2026.3+.
+        - Keep them aligned with pyproject.toml, .python-version, hacs.json
+          and the independent minimum-HA validation contract.
         - Do not add incorrect Python syntax guidance.
         - Do not introduce contradictory rules with pyproject.toml, README.md,
           CHANGELOG.md, or info.md.

@@ -30,8 +30,8 @@ required-version = "==0.13.14"
 default-groups = []
 # Avoid adopting newly published transitive dependencies immediately.
 exclude-newer = "3 days"
-# The baseline harness targets Python 3.14.10; don't accidentally resolve
-# against 3.15 when HA/first-party pytest harness have a different supported interpreter range.
+# Keep resolution within the supported interpreter range of the coordinated
+# Home Assistant and official pytest harness baseline.
 environments = ["python_full_version >= '3.14.2' and python_full_version < '3.15'"]
 
 [tool.ruff]
