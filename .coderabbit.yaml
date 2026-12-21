@@ -209,12 +209,13 @@ reviews:
         Check:
         - Minimal permissions.
         - concurrency is present where appropriate.
-        - actions are pinned to versioned major tags.
+        - external actions are pinned to audited full 40-character commit SHAs
+          with trailing version comments.
         - Use .python-version for the exact development interpreter; check
           pyproject.toml for Python compatibility, uv resolution environments,
           and tool.uv.required-version.
         - shell: bash is present when using `set -euo pipefail`.
-        - ruff check and black --check fail the job on issues.
+        - `ruff check` and `ruff format --check` fail the job on issues.
         - pytest runs without real network calls or real credentials.
         - Release ZIPs do not include custom_components/ as a prefix.
         - Release ZIPs include manifest.json and __init__.py at the ZIP root.
