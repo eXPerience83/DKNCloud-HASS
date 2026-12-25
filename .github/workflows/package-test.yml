@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -f "${{ github.workspace }}/airzoneclouddaikin.zip"
-          git archive --format=zip --add-file=LICENSE --output="${{ github.workspace }}/airzoneclouddaikin.zip" HEAD:custom_components/airzoneclouddaikin
+          git archive --format=zip --add-file=LICENSE --add-file=LICENSE.max13fr --output="${{ github.workspace }}/airzoneclouddaikin.zip" HEAD:custom_components/airzoneclouddaikin
 
       - name: Validate installable Marketplace / HACS release asset
         shell: bash

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.validate_marketplace_release import REQUIRED, validate_zip
+from scripts.validate_marketplace_release import LICENSE_FILES, REQUIRED, validate_zip
 
 DOMAIN = "airzoneclouddaikin"
 MANIFEST = {
@@ -51,8 +51,8 @@ def _create_zip(
                 if filename == "manifest.json"
                 else b"fixture"
             )
-            if filename == "LICENSE":
-                content = Path("LICENSE").read_bytes()
+            if filename in LICENSE_FILES:
+                content = Path(filename).read_bytes()
             zf.writestr(filename, content)
         for filename, content in (extra or {}).items():
             zf.writestr(filename, content)
@@ -90,15 +90,16 @@ def test_reject_unsafe_archive_member(tmp_path: Path, filename: str) -> None:
         validate_zip(archive, hacs)
 
 
-def test_changed_license_is_rejected(tmp_path: Path) -> None:
+@pytest.mark.parametrize("filename", LICENSE_FILES)
+def test_changed_license_is_rejected(tmp_path: Path, filename: str) -> None:
     archive, hacs = _create_zip(
-        tmp_path, missing="LICENSE", extra={"LICENSE": b"wrong license"}
+        tmp_path, missing=filename, extra={filename: b"wrong license"}
     )
-    with pytest.raises(ValueError, match="ZIP LICENSE"):
+    with pytest.raises(ValueError, match=f"ZIP {filename}"):
         validate_zip(archive, hacs)
 
 
-@pytest.mark.parametrize("filename", ["LICENSE", "config_flow.py"])
+@pytest.mark.parametrize("filename", [*LICENSE_FILES, "config_flow.py"])
 def test_missing_required_file(tmp_path: Path, filename: str) -> None:
     """Reject a missing license or integration file."""
     archive, hacs = _create_zip(tmp_path, missing=filename)
