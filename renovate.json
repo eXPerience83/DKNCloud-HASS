@@ -29,9 +29,9 @@
         "/^pyproject\\.toml$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=github-releases depName=astral-sh/uv\\s+required-version\\s*=\\s*\\\"==(?<currentValue>[^\\\"]+)\\\""
+        "# renovate: datasource=github-release-attachments depName=astral-sh/uv\\nrequired-version = \"==(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\"\\n# uv-sha256: (?<currentDigest>[0-9a-f]{64})"
       ],
-      "datasourceTemplate": "github-releases",
+      "datasourceTemplate": "github-release-attachments",
       "depNameTemplate": "astral-sh/uv",
       "versioningTemplate": "semver-coerced"
     },
@@ -189,7 +189,8 @@
         "astral-sh/uv"
       ],
       "groupName": "uv",
-      "separateMajorMinor": true
+      "separateMajorMinor": true,
+      "minimumReleaseAgeBehaviour": "timestamp-required"
     },
     {
       "description": "Group independent generic test tooling updates",

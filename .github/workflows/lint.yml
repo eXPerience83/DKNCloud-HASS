@@ -31,10 +31,16 @@ jobs:
         with:
           python-version-file: .python-version
 
+      - name: Read pinned uv checksum
+        id: uv-pin
+        shell: bash
+        run: python -I scripts/read_uv_pin.py
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: pyproject.toml
+          checksum: ${{ steps.uv-pin.outputs.sha256 }}
+          require-checksums: true
           enable-cache: true
           cache-dependency-glob: |
             .python-version
