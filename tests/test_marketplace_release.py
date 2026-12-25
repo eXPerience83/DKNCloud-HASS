@@ -51,6 +51,8 @@ def _create_zip(
                 if filename == "manifest.json"
                 else b"fixture"
             )
+            if filename == "LICENSE":
+                content = Path("LICENSE").read_bytes()
             zf.writestr(filename, content)
         for filename, content in (extra or {}).items():
             zf.writestr(filename, content)
@@ -88,9 +90,18 @@ def test_reject_unsafe_archive_member(tmp_path: Path, filename: str) -> None:
         validate_zip(archive, hacs)
 
 
-def test_missing_required_file(tmp_path: Path) -> None:
-    """A ZIP cannot install without its config flow."""
-    archive, hacs = _create_zip(tmp_path, missing="config_flow.py")
+def test_changed_license_is_rejected(tmp_path: Path) -> None:
+    archive, hacs = _create_zip(
+        tmp_path, missing="LICENSE", extra={"LICENSE": b"wrong license"}
+    )
+    with pytest.raises(ValueError, match="ZIP LICENSE"):
+        validate_zip(archive, hacs)
+
+
+@pytest.mark.parametrize("filename", ["LICENSE", "config_flow.py"])
+def test_missing_required_file(tmp_path: Path, filename: str) -> None:
+    """Reject a missing license or integration file."""
+    archive, hacs = _create_zip(tmp_path, missing=filename)
     with pytest.raises(ValueError, match="missing required"):
         validate_zip(archive, hacs)
 
