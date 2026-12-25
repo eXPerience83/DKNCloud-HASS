@@ -8,9 +8,6 @@
 - Do not introduce `%key:` translation references in this custom repository.
 - Preserve the existing coordinator-driven architecture and avoid introducing blocking I/O in the event loop.
 - The official `pytest-homeassistant` harness replaces PHACC for HA 2026.11. The independent hash-locked minimum test lane stays on 2026.11.0 even when the current test baseline advances. Only deliberately change the support floor; no 2026.10.4 compatibility lane remains. Renovate retains the three-day maturity window. See the [HA 2026.11 smoke checklist](./docs/ha-2026.11-smoke.md).
-- Before submitting changes, run:
-  - `uv lock --check` — verify the committed lockfile.
-  - `uv sync --locked --only-group release` — install the locked test/lint environment.
-  - `uv run --locked --no-sync ruff check .` — lint and import ordering.
-  - `uv run --locked --no-sync ruff format --check .` — formatting verification.
-  - `uv run --locked --no-sync python -m pytest -q` — unit tests.
+- Use the exact uv version in `pyproject.toml` and follow the
+  [local checks and dependency maintenance guide](./docs/development.md).
+  See [RELEASING.md](RELEASING.md) for the separate release procedure.
