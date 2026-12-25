@@ -67,26 +67,9 @@ cutoffs and reject preparing a stable version while a scoped exception
 remains. Prereleases continue using the existing draft-first checks; approval
 and publication remain manual, with no changes to the published ZIPs.
 
-### First beta: 0.6.0b1 (published 2026-11-17)
-
-This section records the **historical preparation checklist** for the now
-published prerelease, not an instruction to rebuild or republish that tag.
-The beta was a **new prerelease**, not a rewrite of published `v0.6.0a1`.
-Compare the final beta source with the alpha tag, not with a laboratory
-branch: the intended new user-facing change is the per-device, read-only
-PUSH/REST Synchronization Mode diagnostic (#227/#228). Do not include the
-still-unmerged #223 experiments or make claims of new physical command
-validation. Retain HA 2026.11.0 / Python 3.14, the existing
-`hacs.json` ZIP contract and normal Sleep, request and WServer behavior.
-No `pyproject.toml` / `uv.lock` version bump is needed.
-
-The beta preparation sequence required final main-branch checks after merge,
-then a `dry_run=true` rehearsal of `0.6.0b1`, `v0.6.0b1`, ZIP layout and
-SHA-256 before preparing a draft. The draft was reviewed as **Pre-release**
-and published manually after explicit approval. The published beta must not
-be republished or its ZIP replaced. Installed-beta validation of the diagnostic
-sensor, entity registry and Cloud PUSH/fallback remains a separate acceptance
-gate under [the HA 2026.11 smoke checklist](./docs/ha-2026.11-smoke.md).
+See the [compatibility checklist](./docs/ha-2026.11-smoke.md) and
+[GitHub Releases](https://github.com/eXPerience83/DKNCloud-HASS/releases)
+for historical prerelease and installed-package evidence.
 
 ## Step 2 — Prepare a draft in GitHub Actions
 
