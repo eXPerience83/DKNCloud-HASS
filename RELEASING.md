@@ -34,6 +34,13 @@ The workflow uses the selected snapshot's pinned Python 3.14, `pyproject.toml`,
 `uv.lock`, full pytest suite, Ruff, and DKN Marketplace ZIP validator. It is
 not intended to rebuild old historical DKN snapshots with obsolete tooling.
 
+Release validation keeps the pinned setup-uv action's default verification and
+reads the uv version from the selected snapshot. The explicit Linux GNU amd64
+archive checksum used by current-checkout CI is not required for releases.
+Requiring it from every selected commit would reject historical snapshots.
+Enforcing it only for newer snapshots would need a trusted way to distinguish
+a legacy snapshot from a newer one with missing or removed checksum metadata.
+
 ## Dependency cooldown and exceptional prerelease validation
 
 The default uv cutoff is `exclude-newer = "3 days"`. For a new supported
