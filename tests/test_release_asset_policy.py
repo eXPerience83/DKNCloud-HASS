@@ -142,8 +142,7 @@ def test_release_zip_is_identical_across_timezones(tmp_path):
     integration = tmp_path / "custom_components" / domain
     integration.mkdir(parents=True)
     (integration / "payload.txt").write_text("same committed payload\n")
-    for notice in ("LICENSE", "LICENSE.max13fr"):
-        (tmp_path / notice).write_bytes(Path(notice).read_bytes())
+    (tmp_path / "LICENSE").write_bytes(Path("LICENSE").read_bytes())
     env = {
         "PATH": "/usr/bin:/bin",
         "GIT_AUTHOR_DATE": "2026-11-07T12:34:56Z",
@@ -179,5 +178,4 @@ def test_release_zip_is_identical_across_timezones(tmp_path):
         outputs.append((tmp_path / ZIP_NAME).read_bytes())
     assert outputs[0] == outputs[1]
     with zipfile.ZipFile(tmp_path / ZIP_NAME) as archive:
-        for notice in ("LICENSE", "LICENSE.max13fr"):
-            assert archive.read(notice) == (tmp_path / notice).read_bytes()
+        assert archive.read("LICENSE") == (tmp_path / "LICENSE").read_bytes()

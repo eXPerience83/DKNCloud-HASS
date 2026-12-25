@@ -344,11 +344,9 @@ jobs:
           RELEASE_COMMIT: ${{ steps.release-commit.outputs.release_commit }}
         run: |
           set -euo pipefail
-          for notice in LICENSE LICENSE.max13fr; do
-            git show "${RELEASE_COMMIT}:${notice}" | cmp - "${notice}"
-          done
+          git show "${RELEASE_COMMIT}:LICENSE" | cmp - LICENSE
           commit_time="$(git show -s --format=%cI "$RELEASE_COMMIT")"
-          TZ=UTC git archive --format=zip --add-file=LICENSE --add-file=LICENSE.max13fr --mtime="$commit_time" --output=airzoneclouddaikin.zip \
+          TZ=UTC git archive --format=zip --add-file=LICENSE --mtime="$commit_time" --output=airzoneclouddaikin.zip \
             "${RELEASE_COMMIT}:custom_components/airzoneclouddaikin"
 
       - name: Validate ZIP for HACS / Marketplace
