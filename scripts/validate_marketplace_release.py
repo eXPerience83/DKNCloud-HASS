@@ -14,10 +14,12 @@ import stat
 import zipfile
 from pathlib import Path
 
+REPOSITORY_LICENSE = Path(__file__).resolve().parents[1] / "LICENSE"
 DOMAIN = "airzoneclouddaikin"
 REQUIRED = frozenset(
     {
         "__init__.py",
+        "LICENSE",
         "manifest.json",
         "config_flow.py",
         "airzone_api.py",
@@ -98,6 +100,9 @@ def validate_zip(
         corrupt = zf.testzip()
         if corrupt is not None:
             raise ValueError(f"Corrupt ZIP member: {corrupt}")
+
+        if zf.read("LICENSE") != REPOSITORY_LICENSE.read_bytes():
+            raise ValueError("ZIP LICENSE must match the repository license")
 
         manifest = _json_bytes(zf.read("manifest.json"), "manifest.json")
 

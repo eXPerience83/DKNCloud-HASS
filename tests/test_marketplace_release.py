@@ -11,6 +11,7 @@ import pytest
 
 from scripts.validate_marketplace_release import REQUIRED, validate_zip
 
+REPOSITORY_LICENSE = Path(__file__).resolve().parents[1] / "LICENSE"
 DOMAIN = "airzoneclouddaikin"
 MANIFEST = {
     "domain": DOMAIN,
@@ -51,15 +52,20 @@ def _create_zip(
                 if filename == "manifest.json"
                 else b"fixture"
             )
+            if filename == "LICENSE":
+                content = REPOSITORY_LICENSE.read_bytes()
             zf.writestr(filename, content)
         for filename, content in (extra or {}).items():
             zf.writestr(filename, content)
     return archive, hacs
 
 
-def test_valid_release_matches_versioned_tag(tmp_path: Path) -> None:
+def test_valid_release_matches_versioned_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An integration-root ZIP with matching release tag passes."""
     archive, hacs = _create_zip(tmp_path)
+    monkeypatch.chdir(tmp_path)
     validate_zip(archive, hacs, "v0.5.0a2")
 
 
@@ -88,9 +94,22 @@ def test_reject_unsafe_archive_member(tmp_path: Path, filename: str) -> None:
         validate_zip(archive, hacs)
 
 
-def test_missing_required_file(tmp_path: Path) -> None:
-    """A ZIP cannot install without its config flow."""
-    archive, hacs = _create_zip(tmp_path, missing="config_flow.py")
+def test_changed_license_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "LICENSE").write_bytes(b"wrong license")
+    archive, hacs = _create_zip(
+        tmp_path, missing="LICENSE", extra={"LICENSE": b"wrong license"}
+    )
+    with pytest.raises(ValueError, match="ZIP LICENSE"):
+        validate_zip(archive, hacs)
+
+
+@pytest.mark.parametrize("filename", ["LICENSE", "config_flow.py"])
+def test_missing_required_file(tmp_path: Path, filename: str) -> None:
+    """Reject a missing license or integration file."""
+    archive, hacs = _create_zip(tmp_path, missing=filename)
     with pytest.raises(ValueError, match="missing required"):
         validate_zip(archive, hacs)
 
