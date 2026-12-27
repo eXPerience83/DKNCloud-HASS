@@ -84,7 +84,6 @@ ipython_config.py
 # .python-version is committed to pin the HA test baseline.
 
 # pipenv
-.env
 .venv
 env/
 venv/
@@ -111,9 +110,11 @@ dmypy.json
 .pyre/
 
 # Local secrets / manual API testing
-.env
 .env.*
-!.env.example
+*.env
+.envrc
+# Allow the root environment template.
+!/.env.example
 secrets/*.env
 secrets/*.local
 secrets/*.json
