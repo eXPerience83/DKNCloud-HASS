@@ -52,9 +52,10 @@ check without a separate reviewed decision.
   install the HA harness in that workflow; the PR's Tests job covers it.
 - Retain a fully validated release path and DKN's Marketplace package
   contract; release changes must be coordinated with #141.
-- Keep `pull_request` scoped to `main`. For Tests and Minimum HA Compatibility,
-  cancel superseded runs only within the same PR; give non-PR runs unique groups
-  including run ID and attempt so pending evidence is not replaced.
+- Keep `pull_request` scoped to `main`. For Tests, Minimum HA Compatibility,
+  Lint, Package Test, hassfest and HACS validation, cancel superseded runs only
+  within the same PR; give non-PR runs unique groups including run ID and attempt
+  so pending evidence is not replaced.
 - Preserve the separate scheduled/manual latest-HA canary and reviewed
   baseline updater, and the independent hash-locked minimum-HA workflow.
   Keep the 2026.11.0 minimum protected when the main test baseline advances.
